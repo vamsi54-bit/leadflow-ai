@@ -565,6 +565,16 @@ minimum; an existing pending follow-up for the lead → `409 duplicate_pending_f
 **GET `/automations`** — auth required. Returns the five workflow rows (auto-provisioned at
 workspace creation, never deletable), each with `last_run` and `runs_last_24h`.
 
+**GET `/automations/email-status`** — auth required. Reports whether the configured email provider
+can transmit messages; it exposes no credentials.
+
+```json
+{ "enabled": false, "provider": "recorded_only" }
+```
+
+`enabled` is `true` only when a real provider is configured; otherwise delivery is recorded but not
+transmitted. The Automation Center uses this to label the delivery banner honestly.
+
 **GET `/automations/{automation_id}`** — auth required. One workflow with the same shape, scoped to
 the workspace.
 
@@ -592,7 +602,8 @@ should trigger it.
 Runs are produced by business events (lead created, status changed) and by the background engine
 (follow-up due, inactive lead). The engine is an in-process asyncio task controlled by
 `SCHEDULER_ENABLED`, `SCHEDULER_POLL_SECONDS`, `SCHEDULER_BATCH_SIZE` and
-`SCHEDULER_STALE_AFTER_MINUTES`; there is no endpoint to trigger a tick. Transient delivery failures
+`SCHEDULER_STALE_AFTER_MINUTES`; the token-authenticated `/internal/scheduler/tick` endpoint can
+also run one tick from an external free-tier cron. Transient delivery failures
 retry after 1, 5 and 25 minutes up to `AUTOMATION_MAX_ATTEMPTS`; non-transient failures stay
 terminal. The same event cannot enqueue a duplicate run because idempotency keys are derived
 server-side.
@@ -888,7 +899,7 @@ is the free-tier external caller; it is best effort, not a delivery guarantee.
 | D. Lead management | `/leads` (all params), `/leads/bulk`, `/leads/{id}`, `/meta/enums`, `/meta/owners` |
 | E. Lead details | `/leads/{id}`, `/leads/{id}/notes`, `/notes/{id}`, `/leads/{id}/activity`, `/follow-ups?lead_id={id}`, `/follow-ups`, `/meta/owners` |
 | F. Public enquiry form | `/public/forms/{key}`, `/public/forms/{key}/enquiries` |
-| G. Automation center | `/automations`, `/automations/{id}`, `/automation-runs`, `/notifications`, `/ai/status` (banner) |
+| G. Automation center | `/automations`, `/automations/email-status`, `/automations/{id}`, `/automation-runs`, `/notifications`, `/ai/status` (banner) |
 | H. Follow-up center | `/follow-ups` (scopes), `/follow-ups/{id}`, `/follow-ups/{id}/complete`, `/cancel`, `/reopen` |
 | I. AI assistant | `/ai/status`, `/ai/suggestions`, `/ai/leads/{id}/suggestions`, `/ai/leads/{id}/summary`, `/ai/leads/{id}/insights`, `/ai/leads/{id}/reply-draft`, `/ai/leads/{id}/next-step`, `/ai/suggestions/{id}/apply`, `/ai/suggestions/{id}/dismiss` |
 | J. Analytics | `/analytics/overview`, `/analytics/timeseries`, `/analytics/breakdown`, `/analytics/follow-ups` |

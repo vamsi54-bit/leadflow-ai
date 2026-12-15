@@ -345,6 +345,8 @@ export const realApi: Api = {
 
   automations: {
     list: () => request<Automation[]>('/automations'),
+    emailStatus: () =>
+      request<{ enabled: boolean; provider: string }>('/automations/email-status'),
     update: (id, input) =>
       request<Automation>(`/automations/${id}`, {
         method: 'PATCH',

@@ -76,6 +76,7 @@ export function AutomationPage() {
   const [toggleBusy, setToggleBusy] = useState<string | null>(null);
 
   const automations = useAsync(() => api.automations.list(), []);
+  const emailStatus = useAsync(() => api.automations.emailStatus(), []);
   const runs = useAsync(
     () =>
       api.automations.runs({
@@ -164,10 +165,21 @@ export function AutomationPage() {
         description="Five focused workflows. Every run is recorded, including the ones that did nothing."
       />
 
-      <Notice tone="warning" title="Email delivery is not configured">
-        Runs still execute and are recorded, but messages stay in the delivery log with the status{' '}
-        <span className="font-medium text-ink">Recorded only</span> — they are not sent. Connect an
-        email provider before relying on acknowledgements or reminders.
+      <Notice
+        tone="warning"
+        title={
+          emailStatus.data?.enabled
+            ? 'Email provider configured'
+            : emailStatus.data
+              ? 'Email delivery is not configured'
+              : 'Email status unavailable'
+        }
+      >
+        {emailStatus.data?.enabled
+          ? `Provider: ${emailStatus.data.provider}. Check delivery logs for outcomes.`
+          : emailStatus.data
+            ? 'Emails are recorded but not transmitted.'
+            : 'Email configuration could not yet be confirmed.'}
       </Notice>
 
       {automations.error ? (

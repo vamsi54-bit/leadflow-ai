@@ -9,9 +9,12 @@ without changing the engine.
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 from typing import Protocol
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 from app.core.config import Settings
 from app.models.enums import NotificationStatus
@@ -62,20 +65,73 @@ class RecordedOnlyProvider:
         )
 
 
-def get_email_provider(settings: Settings) -> EmailProvider:
-    """Return the configured provider.
+class BrevoEmailProvider:
+    name = "brevo"
 
-    No paid service and no real sender is implemented in Phase 6. If an
-    operator sets ``EMAIL_PROVIDER``, the engine still records honestly rather
-    than pretending a message left the process.
-    """
+    def __init__(self, settings: Settings):
+        self.api_key = settings.brevo_api_key
+        self.sender = settings.email_from
+        self.timeout = settings.brevo_timeout_seconds
 
-    if settings.email_provider:
-        logger.info(
-            "EMAIL_PROVIDER=%s is configured, but this build only records "
-            "notifications; no email was transmitted.",
-            settings.email_provider,
+    def send(
+        self, recipient: str, subject: str, body: str
+    ) -> DeliveryResult:
+
+        payload = {
+            "sender": {
+                "name": "LeadFlow AI",
+                "email": self.sender,
+            },
+            "to": [{"email": recipient}],
+            "subject": subject,
+            "textContent": body,
+        }
+
+        request = Request(
+            "https://api.brevo.com/v3/smtp/email",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "api-key": self.api_key,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            method="POST",
         )
+
+        try:
+            with urlopen(request, timeout=self.timeout) as response:
+                result = json.loads(response.read())
+
+            return DeliveryResult(
+                status=NotificationStatus.SENT,
+                provider=self.name,
+                provider_message_id=result.get("messageId"),
+            )
+
+        except HTTPError as exc:
+            raise ProviderError(
+                code=f"brevo_http_{exc.code}",
+                message=f"Brevo returned HTTP {exc.code}",
+                transient=exc.code == 429,
+            ) from exc
+
+        except (URLError, TimeoutError) as exc:
+            raise ProviderError(
+                code="brevo_connection_error",
+                message="Email provider connection failed.",
+                transient=False,
+            ) from exc
+
+
+def get_email_provider(settings: Settings) -> EmailProvider:
+    if settings.email_provider == "brevo":
+        if settings.brevo_api_key and settings.email_from:
+            return BrevoEmailProvider(settings)
+
+        logger.warning(
+            "Brevo configuration incomplete. Using recorded-only mode."
+        )
+
     return RecordedOnlyProvider()
 
 
@@ -85,5 +141,6 @@ __all__ = [
     "ProviderError",
     "RECORDED_ONLY_PROVIDER",
     "RecordedOnlyProvider",
+    "BrevoEmailProvider",
     "get_email_provider",
 ]

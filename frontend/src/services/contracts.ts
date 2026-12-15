@@ -101,6 +101,10 @@ export type Api = {
   };
   automations: {
     list(): Promise<Automation[]>;
+    emailStatus(): Promise<{
+      enabled: boolean;
+      provider: string;
+    }>;
     update(id: string, input: { is_enabled?: boolean; config?: Record<string, unknown> }): Promise<Automation>;
     runs(params?: {
       automation_id?: string;

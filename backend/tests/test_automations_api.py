@@ -39,6 +39,20 @@ def _automations(client: TestClient, headers: dict[str, str]) -> dict[str, dict]
     return {item["key"]: item for item in response.json()}
 
 
+def test_email_status_reports_recorded_only_by_default(
+    client: TestClient, register_user
+) -> None:
+    user = register_user()
+
+    unauthenticated = client.get(f"{AUTOMATIONS}/email-status")
+    assert unauthenticated.status_code == 401
+
+    response = client.get(f"{AUTOMATIONS}/email-status", headers=user.headers)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"enabled": False, "provider": "recorded_only"}
+
+
 def test_default_workflows_are_provisioned(client: TestClient, register_user) -> None:
     user = register_user()
 

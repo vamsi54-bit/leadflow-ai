@@ -57,8 +57,8 @@ def test_every_implemented_operation_is_documented(app: FastAPI) -> None:
 
 def test_contract_path_count_is_stable(app: FastAPI) -> None:
     spec = app.openapi()
-    assert len(spec["paths"]) == 51
-    assert len(_implemented_operations(app)) == 62
+    assert len(spec["paths"]) == 52
+    assert len(_implemented_operations(app)) == 63
 
 
 def test_every_operation_has_a_unique_id_and_summary(app: FastAPI) -> None:

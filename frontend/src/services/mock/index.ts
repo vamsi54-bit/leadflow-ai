@@ -933,6 +933,13 @@ export const mockApi: Api = {
       await latency();
       return structuredClone(state.automations);
     },
+    async emailStatus() {
+      await latency();
+      return {
+        enabled: false,
+        provider: 'recorded_only',
+      };
+    },
     async update(id, input) {
       await latency();
       const automation = state.automations.find((item) => item.id === id);

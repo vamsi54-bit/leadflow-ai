@@ -11,6 +11,8 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import Principal, get_active_principal
 from app.api.query import parse_csv
+from app.automation.providers import get_email_provider
+from app.core.config import get_settings
 from app.database.session import get_db
 from app.models.enums import NotificationStatus, RunStatus
 from app.schemas.automation import (
@@ -29,6 +31,21 @@ _AUTH_ERRORS = {
     404: {"model": ErrorEnvelope, "description": "Automation not found in this workspace."},
     429: {"model": ErrorEnvelope, "description": "Too many requests."},
 }
+
+
+@router.get(
+    "/automations/email-status",
+    summary="Report whether email delivery is configured",
+    responses=_AUTH_ERRORS,
+)
+def email_status(
+    principal: Annotated[Principal, Depends(get_active_principal)],
+) -> dict[str, bool | str]:
+    provider = get_email_provider(get_settings())
+    return {
+        "enabled": provider.name != "recorded_only",
+        "provider": provider.name,
+    }
 
 
 @router.get(

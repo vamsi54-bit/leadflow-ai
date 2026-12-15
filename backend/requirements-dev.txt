@@ -1,0 +1,9 @@
+# LeadFlow AI — backend development and test dependencies
+# Install after the runtime requirements:
+#   backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
+
+-r requirements.txt
+
+pytest==9.2.0
+httpx==0.29.0
+ruff==0.17.6

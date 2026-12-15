@@ -1,0 +1,42 @@
+# Prepared external scheduler trigger for the free-tier deployment.
+# GitHub Actions cron is best effort (minimum interval is 5 minutes and runs
+# can be delayed). It wakes the free Render service and asks it to run the
+# same atomic, idempotent tick as the in-process scheduler.
+#
+# Required repository secrets:
+#   RENDER_BACKEND_URL        e.g. https://leadflow-api.onrender.com
+#   SCHEDULER_TRIGGER_TOKEN   same value as the Render env var
+name: LeadFlow scheduler trigger
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: leadflow-scheduler
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger one scheduler tick
+        env:
+          BACKEND_URL: ${{ secrets.RENDER_BACKEND_URL }}
+          SCHEDULER_TRIGGER_TOKEN: ${{ secrets.SCHEDULER_TRIGGER_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BACKEND_URL" ] || [ -z "$SCHEDULER_TRIGGER_TOKEN" ]; then
+            echo "Configure RENDER_BACKEND_URL and SCHEDULER_TRIGGER_TOKEN repository secrets." >&2
+            exit 1
+          fi
+          curl --fail-with-body --silent --show-error \
+            --retry 2 --retry-delay 10 --retry-all-errors \
+            --max-time 120 \
+            --request POST \
+            --header "X-Scheduler-Token: $SCHEDULER_TRIGGER_TOKEN" \
+            "${BACKEND_URL%/}/api/v1/internal/scheduler/tick"

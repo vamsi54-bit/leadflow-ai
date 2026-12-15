@@ -1,0 +1,41 @@
+# Render Blueprint — LeadFlow AI API (Free web service)
+# Prepared for Phase 10. Deploy from the Render Dashboard after pushing this
+# repository to the user's own Git remote. No secret values are stored here.
+services:
+  - type: web
+    name: leadflow-api
+    runtime: python
+    rootDir: backend
+    plan: free
+    region: singapore
+    autoDeployTrigger: off
+    buildCommand: pip install -r requirements.txt
+    # Migrations are idempotent and run before the server accepts traffic.
+    startCommand: 'alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*"'
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: LOG_LEVEL
+        value: INFO
+      - key: PYTHON_VERSION
+        value: "3.12.10"
+      - key: EXPOSE_API_DOCS
+        value: "false"
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: SCHEDULER_TRIGGER_TOKEN
+        generateValue: true
+      - key: SCHEDULER_ENABLED
+        value: "true"
+      - key: SCHEDULER_POLL_SECONDS
+        value: "60"
+      - key: AI_ENABLED
+        value: "false"
+      # Set these in the Render Dashboard / Blueprint prompt. Never commit them.
+      - key: DATABASE_URL
+        sync: false
+      - key: FRONTEND_ORIGIN
+        sync: false

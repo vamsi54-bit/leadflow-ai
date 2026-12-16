@@ -176,6 +176,9 @@ Backend (set in Render; see `.env.production.example` for full template):
 | `SCHEDULER_ENABLED` | `true` (in-process loop; may sleep with the free service) |
 | `SCHEDULER_POLL_SECONDS` | `60` |
 | `AI_ENABLED` | `false` unless you add a Gemini key later |
+| `AI_RATE_LIMIT_PER_USER_PER_HOUR` | `10` |
+| `AI_RATE_LIMIT_PER_WORKSPACE_PER_DAY` | `30` |
+| `AI_RATE_LIMIT_GLOBAL_PER_DAY` | `100` |
 | `GEMINI_API_KEY` | Blank / server-side only; never in `VITE_*` |
 
 Frontend (Cloudflare Pages build environment):

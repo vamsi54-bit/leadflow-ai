@@ -105,11 +105,16 @@ Automation idempotency is internal and not exposed.
 | `POST /auth/register` | 5 / hour | IP |
 | `POST /auth/password/forgot` | 3 / hour | email |
 | `POST /auth/refresh` | 60 / hour | session family |
-| `POST /ai/**` | 30 / hour | user |
+| `POST /ai/**` | 10 / hour | user |
+| `POST /ai/**` | 30 / rolling 24 h | workspace |
+| `POST /ai/**` | 100 / rolling 24 h | global |
 | All authenticated endpoints | 600 / hour | user |
 
 Exceeding a limit returns `429 rate_limited` with `Retry-After` seconds and
-`X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` headers.
+`X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` headers. The three AI limits are
+additive and enforced atomically: if any bucket is full, the request is rejected and none of the
+buckets is charged. Limits are configurable with `AI_RATE_LIMIT_PER_USER_PER_HOUR` (default 10),
+`AI_RATE_LIMIT_PER_WORKSPACE_PER_DAY` (default 30) and `AI_RATE_LIMIT_GLOBAL_PER_DAY` (default 100).
 
 ---
 
@@ -743,7 +748,8 @@ response or log.
 **POST `/ai/leads/{lead_id}/reply-draft`** — optional body `{ "tone": "professional" }`; accepts
 `professional`, `friendly` or `concise`.
 
-Each endpoint is limited to 30 calls/hour/user and returns one stored `AISuggestion`:
+Each endpoint consumes the additive per-user (10/hour), per-workspace (30/24 h) and global
+(100/24 h) buckets atomically and returns one stored `AISuggestion`:
 
 | Kind | `content` shape |
 |---|---|

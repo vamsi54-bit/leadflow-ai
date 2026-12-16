@@ -126,6 +126,9 @@ do not create a second one under `backend/`.
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Plain model id (≤80 chars, no spaces or slashes). |
 | `AI_REQUEST_TIMEOUT_SECONDS` | `10` | 1–60; bounds each provider call. |
 | `AI_MAX_OUTPUT_TOKENS` | `1024` | 64–8192; request-level output ceiling. |
+| `AI_RATE_LIMIT_PER_USER_PER_HOUR` | `10` | Rolling-hour generation limit per user (1–1000). |
+| `AI_RATE_LIMIT_PER_WORKSPACE_PER_DAY` | `30` | Rolling-24-hour generation limit per workspace (1–10,000). |
+| `AI_RATE_LIMIT_GLOBAL_PER_DAY` | `100` | Rolling-24-hour generation limit across all workspaces (1–100,000). |
 
 Relative SQLite paths resolve against `backend/`, so `sqlite:///./data/leadflow.db` means the
 same file whether Uvicorn starts from the repository root or from `backend/`. The parent
@@ -537,7 +540,11 @@ using the real migration.
 - Password reset is enumeration-safe (`202` for known and unknown emails), single-use, expires in
   30 minutes, and invalidates earlier unused tokens and all sessions on success.
 - Rate limits are database-backed sliding windows: register 5/hour/IP, login 10/15 min per
-  IP+email, forgot 3/hour/email, refresh 60/hour/family and 600/hour/authenticated user.
+  IP+email, forgot 3/hour/email, refresh 60/hour/family and 600/hour/authenticated user. AI
+  generation additionally enforces per-user (10/hour), per-workspace (30/day) and global
+  (100/day) buckets; all three are consumed atomically in one locked transaction. PostgreSQL uses
+  a transaction-scoped advisory lock and SQLite uses `BEGIN IMMEDIATE` before counting, so the
+  count-then-insert race cannot over-admit concurrent requests.
 - The rate-limit primitive hashes email/IP identifiers before they become bucket keys.
 - Lead deletion is a soft delete. Duplicate email/phone detection applies across non-deleted,
   non-archived leads and can be overridden explicitly with `?allow_duplicate=true`.

@@ -15,7 +15,9 @@ from uuid import UUID
 from fastapi import APIRouter, Body, Depends, Query, Request, Response
 from sqlalchemy.orm import Session
 
-from app.api.deps import Principal, enforce_rate_limit, get_active_principal
+from app.api.deps import Principal, get_active_principal
+from app.core.errors import RateLimitedError
+from app.core.rate_limit import RateLimiter, RateLimitRule
 from app.database.session import get_db
 from app.models.enums import AISuggestionKind
 from app.schemas.ai import (
@@ -126,6 +128,37 @@ def list_lead_suggestions(
     )
 
 
+def _enforce_ai_rate_limits(request: Request, principal: Principal) -> None:
+    settings = request.app.state.settings
+    decision = RateLimiter(request.app.state.session_factory).consume_many(
+        [
+            RateLimitRule(
+                bucket=f"ai:user:{principal.user_id}",
+                limit=settings.ai_rate_limit_per_user_per_hour,
+                window=timedelta(hours=1),
+            ),
+            RateLimitRule(
+                bucket=f"ai:workspace:{principal.organization_id}",
+                limit=settings.ai_rate_limit_per_workspace_per_day,
+                window=timedelta(days=1),
+            ),
+            RateLimitRule(
+                bucket="ai:global",
+                limit=settings.ai_rate_limit_global_per_day,
+                window=timedelta(days=1),
+            ),
+        ]
+    )
+    if decision.allowed:
+        return
+    raise RateLimitedError(
+        retry_after=decision.retry_after,
+        limit=decision.limit,
+        remaining=0,
+        reset_at=decision.reset_at.isoformat().replace("+00:00", "Z"),
+    )
+
+
 def _generate(
     request: Request,
     principal: Principal,
@@ -135,12 +168,7 @@ def _generate(
     kind: AISuggestionKind,
     tone: str = "professional",
 ) -> AISuggestionRead:
-    enforce_rate_limit(
-        request,
-        bucket=f"ai:generate:{principal.user_id}",
-        limit=30,
-        window=timedelta(hours=1),
-    )
+    _enforce_ai_rate_limits(request, principal)
     lead = lead_service.get_lead(db, principal.organization_id, lead_id)
     return ai_service.generate(
         db,

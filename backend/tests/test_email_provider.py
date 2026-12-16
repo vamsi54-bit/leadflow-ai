@@ -1,11 +1,10 @@
-import pytest
+from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
-from app.automation.providers import ProviderError
 
-from unittest.mock import patch, MagicMock
+import pytest
 
+from app.automation.providers import ProviderError, get_email_provider
 from app.core.config import Settings
-from app.automation.providers import get_email_provider
 from app.models.enums import NotificationStatus
 
 

@@ -408,7 +408,9 @@ Hard rules:
    that explicit action is recorded in `activities` as `ai_suggestion_applied` with the suggestion
    id.
 6. Every AI surface is labelled and carries a fixed disclaimer string returned by the API.
-7. Rate limited per user (30/hour) to protect the shared free quota. Quota exhaustion maps to
+7. Rate limited per user (10/hour), per workspace (30/rolling 24 h) and globally (100/rolling
+   24 h) to protect the shared free quota. All three database-backed buckets are consumed
+   atomically, so a denied request charges none of them. Provider quota exhaustion maps to
    `429 ai_quota_exceeded`, not a generic 500.
 8. No AI call is made from the public enquiry form; that path must never depend on an external
    service.

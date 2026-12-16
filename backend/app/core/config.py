@@ -108,6 +108,13 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-2.5-flash"
     ai_request_timeout_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
     ai_max_output_tokens: int = Field(default=1024, ge=64, le=8192)
+    # Sliding-window AI generation limits. They are additive: a request must
+    # fit the per-user, per-workspace and global buckets simultaneously.
+    ai_rate_limit_per_user_per_hour: int = Field(default=10, ge=1, le=1000)
+    ai_rate_limit_per_workspace_per_day: int = Field(
+        default=30, ge=1, le=10_000
+    )
+    ai_rate_limit_global_per_day: int = Field(default=100, ge=1, le=100_000)
 
     @field_validator(
         "email_provider",

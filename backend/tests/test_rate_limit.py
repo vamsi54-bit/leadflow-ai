@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from threading import Barrier
 
 import pytest
+from sqlalchemy import func, select
 
-from app.core.rate_limit import RateLimiter
+from app.core.rate_limit import RateLimiter, RateLimitRule
 from app.database.types import utcnow
+from app.models.rate_limit import RateLimitEvent
 from tests.conftest import DatabaseHarness
 
 
@@ -79,6 +83,105 @@ def test_buckets_are_independent(db: DatabaseHarness) -> None:
     assert limiter.consume(
         "enquiry:second", limit=1, window=timedelta(hours=1)
     ).allowed
+
+
+def test_consume_many_is_all_or_nothing(db: DatabaseHarness) -> None:
+    clock = FakeClock()
+    limiter = RateLimiter(db.session_factory, clock=clock)
+    window = timedelta(days=1)
+    limiter.consume("workspace:full", limit=1, window=window)
+
+    denied = limiter.consume_many(
+        [
+            RateLimitRule("user:new", limit=5, window=window),
+            RateLimitRule("workspace:full", limit=1, window=window),
+        ]
+    )
+
+    assert denied.allowed is False
+    assert denied.limit == 1
+    with db.session_factory() as session:
+        assert (
+            session.scalar(
+                select(func.count())
+                .select_from(RateLimitEvent)
+                .where(RateLimitEvent.bucket == "user:new")
+            )
+            == 0
+        )
+
+
+def test_concurrent_consumers_never_exceed_the_limit(
+    db: DatabaseHarness,
+) -> None:
+    limiter = RateLimiter(db.session_factory, clock=FakeClock())
+    window = timedelta(hours=1)
+    workers = 20
+    barrier = Barrier(workers)
+
+    def attempt(_: int) -> bool:
+        barrier.wait(timeout=10)
+        return limiter.consume("concurrent", limit=5, window=window).allowed
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(attempt, range(workers)))
+
+    assert sum(results) == 5
+    with db.session_factory() as session:
+        assert (
+            session.scalar(
+                select(func.count())
+                .select_from(RateLimitEvent)
+                .where(RateLimitEvent.bucket == "concurrent")
+            )
+            == 5
+        )
+
+
+def test_concurrent_batches_share_the_global_limit(
+    db: DatabaseHarness,
+) -> None:
+    limiter = RateLimiter(db.session_factory, clock=FakeClock())
+    window = timedelta(days=1)
+    workers = 12
+    barrier = Barrier(workers)
+
+    def attempt(index: int) -> bool:
+        barrier.wait(timeout=10)
+        return limiter.consume_many(
+            [
+                RateLimitRule(
+                    bucket=f"ai:user:{index % 3}", limit=10, window=window
+                ),
+                RateLimitRule(
+                    bucket=f"ai:workspace:{index % 3}", limit=10, window=window
+                ),
+                RateLimitRule(bucket="ai:global", limit=4, window=window),
+            ]
+        ).allowed
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(attempt, range(workers)))
+
+    assert sum(results) == 4
+    with db.session_factory() as session:
+        assert (
+            session.scalar(
+                select(func.count())
+                .select_from(RateLimitEvent)
+                .where(RateLimitEvent.bucket == "ai:global")
+            )
+            == 4
+        )
+        # Denied attempts must not charge any of their other buckets.
+        assert (
+            session.scalar(
+                select(func.count())
+                .select_from(RateLimitEvent)
+                .where(RateLimitEvent.bucket.like("ai:user:%"))
+            )
+            == 4
+        )
 
 
 def test_prune_removes_only_old_events(db: DatabaseHarness) -> None:

@@ -16,6 +16,9 @@ def test_development_defaults_are_usable() -> None:
     assert settings.api_v1_prefix == "/api/v1"
     assert settings.database_url == "sqlite:///./data/leadflow.db"
     assert settings.enquiry_rate_limit_per_hour == 5
+    assert settings.ai_rate_limit_per_user_per_hour == 10
+    assert settings.ai_rate_limit_per_workspace_per_day == 30
+    assert settings.ai_rate_limit_global_per_day == 100
     assert settings.jwt_algorithm == "HS256"
     assert settings.is_sqlite
     assert not settings.is_production
@@ -239,3 +242,29 @@ def test_access_token_lifetime_is_bounded() -> None:
 
     with pytest.raises(ValidationError):
         Settings(_env_file=None, access_token_expire_minutes=5000)
+
+
+def test_ai_rate_limits_are_configurable() -> None:
+    settings = Settings(
+        _env_file=None,
+        ai_rate_limit_per_user_per_hour=7,
+        ai_rate_limit_per_workspace_per_day=20,
+        ai_rate_limit_global_per_day=80,
+    )
+
+    assert settings.ai_rate_limit_per_user_per_hour == 7
+    assert settings.ai_rate_limit_per_workspace_per_day == 20
+    assert settings.ai_rate_limit_global_per_day == 80
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "ai_rate_limit_per_user_per_hour",
+        "ai_rate_limit_per_workspace_per_day",
+        "ai_rate_limit_global_per_day",
+    ],
+)
+def test_ai_rate_limits_must_be_positive(field: str) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{field: 0})

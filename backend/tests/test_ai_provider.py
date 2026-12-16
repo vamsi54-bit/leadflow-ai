@@ -28,6 +28,7 @@ from app.core.errors import (
     AIUnavailableError,
 )
 from app.models.ai import AISuggestion
+from app.models.rate_limit import RateLimitEvent
 
 AI = "/api/v1/ai"
 
@@ -668,3 +669,125 @@ def test_failure_does_not_log_the_api_key(
         )
 
     assert "secret-key-123" not in caplog.text
+
+
+def _event_count(app: FastAPI, bucket: str) -> int:
+    with app.state.session_factory() as db:
+        return int(
+            db.scalar(
+                select(func.count())
+                .select_from(RateLimitEvent)
+                .where(RateLimitEvent.bucket == bucket)
+            )
+            or 0
+        )
+
+
+def test_ai_rate_limits_are_additive_and_denial_charges_nothing(
+    client: TestClient, app: FastAPI, register_user
+) -> None:
+    user = register_user()
+    # Distinct leads keep the response cache from masking provider calls.
+    leads = [
+        _lead(
+            client,
+            user.headers,
+            name=f"AI Lead {index}",
+            email=f"ai-rate-{index}@example.com",
+            phone=f"+91987654{index:04d}",
+        )
+        for index in range(3)
+    ]
+    provider = FakeProvider(text=VALID_SUMMARY)
+    _enable(app, provider)
+    app.state.settings.ai_rate_limit_per_user_per_hour = 2
+    app.state.settings.ai_rate_limit_per_workspace_per_day = 5
+    app.state.settings.ai_rate_limit_global_per_day = 5
+
+    responses = [
+        client.post(
+            f"{AI}/leads/{lead['id']}/summary", headers=user.headers
+        )
+        for lead in leads
+    ]
+
+    assert [response.status_code for response in responses] == [200, 200, 429]
+    assert responses[2].json()["error"]["code"] == "rate_limited"
+    assert len(provider.calls) == 2
+    assert _event_count(app, f"ai:user:{user.id}") == 2
+    assert _event_count(app, f"ai:workspace:{user.organization_id}") == 2
+    assert _event_count(app, "ai:global") == 2
+
+
+def test_ai_workspace_limit_isolates_workspaces(
+    client: TestClient, app: FastAPI, register_user
+) -> None:
+    first = register_user()
+    second = register_user(
+        name="Second Owner",
+        email="second-ai@example.com",
+        organization_name="Second Academy",
+    )
+    first_lead = _lead(client, first.headers)
+    second_lead = _lead(
+        client,
+        second.headers,
+        name="Second Lead",
+        email="second-lead@example.com",
+    )
+    _enable(app, FakeProvider(text=VALID_SUMMARY))
+    app.state.settings.ai_rate_limit_per_user_per_hour = 10
+    app.state.settings.ai_rate_limit_per_workspace_per_day = 1
+    app.state.settings.ai_rate_limit_global_per_day = 10
+
+    allowed = client.post(
+        f"{AI}/leads/{first_lead['id']}/summary", headers=first.headers
+    )
+    blocked = client.post(
+        f"{AI}/leads/{first_lead['id']}/summary", headers=first.headers
+    )
+    other_workspace = client.post(
+        f"{AI}/leads/{second_lead['id']}/summary", headers=second.headers
+    )
+
+    assert allowed.status_code == 200
+    assert blocked.status_code == 429
+    assert other_workspace.status_code == 200, other_workspace.text
+    assert _event_count(app, f"ai:workspace:{first.organization_id}") == 1
+    assert _event_count(app, f"ai:workspace:{second.organization_id}") == 1
+
+
+def test_ai_global_limit_spans_workspaces_atomically(
+    client: TestClient, app: FastAPI, register_user
+) -> None:
+    first = register_user()
+    second = register_user(
+        name="Third Owner",
+        email="third-ai@example.com",
+        organization_name="Third Academy",
+    )
+    first_lead = _lead(client, first.headers)
+    second_lead = _lead(
+        client,
+        second.headers,
+        name="Third Lead",
+        email="third-lead@example.com",
+    )
+    _enable(app, FakeProvider(text=VALID_SUMMARY))
+    app.state.settings.ai_rate_limit_per_user_per_hour = 10
+    app.state.settings.ai_rate_limit_per_workspace_per_day = 10
+    app.state.settings.ai_rate_limit_global_per_day = 1
+
+    allowed = client.post(
+        f"{AI}/leads/{first_lead['id']}/summary", headers=first.headers
+    )
+    blocked = client.post(
+        f"{AI}/leads/{second_lead['id']}/summary", headers=second.headers
+    )
+
+    assert allowed.status_code == 200
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["code"] == "rate_limited"
+    assert _event_count(app, f"ai:user:{second.id}") == 0
+    assert _event_count(app, f"ai:workspace:{second.organization_id}") == 0
+    assert _event_count(app, "ai:global") == 1

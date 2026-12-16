@@ -1400,3 +1400,56 @@ GitHub repository secrets: `RENDER_BACKEND_URL`, `SCHEDULER_TRIGGER_TOKEN`.
 
 **Stop condition:** Phase 10 preparation/documentation complete. No Phase 11 work started, no
 purchase/upgrade, no Git commit/push, no live deployment. Awaiting explicit approval.
+
+---
+
+## Post-Phase 10 follow-ups (uncommitted)
+
+Two small owner-requested changes were made after the Phase 10 report. Nothing was committed,
+pushed or deployed, and no provider was contacted.
+
+### Automation email status
+
+`GET /api/v1/automations/email-status` (auth required, declared above `/automations/{id}`) returns
+`{ "enabled": <bool>, "provider": <name> }` so the Automation Page banner reflects live
+configuration instead of a static assumption. The frontend contract, real adapter and mock adapter
+were updated together. The API contract remains **52 paths / 63 operations**.
+
+### AI generation rate limits
+
+AI generation now enforces three additive, configurable sliding-window limits in the existing
+database-backed limiter:
+
+| Setting | Default | Window | Scope |
+|---|---|---|---|
+| `AI_RATE_LIMIT_PER_USER_PER_HOUR` | `10` | 1 hour | user |
+| `AI_RATE_LIMIT_PER_WORKSPACE_PER_DAY` | `30` | 24 hours | workspace |
+| `AI_RATE_LIMIT_GLOBAL_PER_DAY` | `100` | 24 hours | global |
+
+- `RateLimiter.consume_many` counts and inserts all buckets in one locked transaction: whichever
+  bucket is full denies the request and none of the buckets is charged.
+- The previous count-then-insert race is closed. PostgreSQL takes transaction-scoped advisory
+  locks keyed by bucket (acquired in sorted order); SQLite issues `BEGIN IMMEDIATE` before
+  counting. `consume` is a single-rule wrapper, so existing auth/public-form limits behave as
+  before.
+- Denials keep the existing `429 rate_limited` envelope with `Retry-After` and
+  `X-RateLimit-*` headers.
+- `AI_ENABLED=false` remains the default; list/apply/dismiss and the documented disabled-state
+  503 behaviour are unchanged.
+- `.env.example`, `.env.production.example`, `docs/BACKEND.md`, `docs/API_SPECIFICATION.md`,
+  `docs/ARCHITECTURE.md` and `docs/DEPLOYMENT.md` were updated.
+
+### Verification performed (2026-12-16)
+
+| Check | Result |
+|---|---|
+| Backend `ruff check app tests` | Pass, no findings |
+| Backend `pytest -q` (entire suite) | **305 passed**, 1 third-party Starlette/httpx deprecation warning |
+| Rate-limit tests | 10 passed: all-or-nothing batch, single-bucket race (20 threads), shared-global race (12 threads) |
+| AI endpoint tests | Additive per-user limit, workspace isolation, global limit across workspaces |
+| Config tests | Defaults (10/30/100), overrides and positive-value validation |
+| PostgreSQL 17 concurrency check (throwaway local database) | Pass: 12 concurrent 3-bucket batches with a global limit of 4 admitted exactly 4; 4 global and 4 user events |
+| Frontend typecheck/test/build | Not rerun for this backend-only change |
+
+**Stop condition:** follow-ups complete locally and uncommitted. No Git commit/push, no deployment,
+no live Gemini call; production remains `AI_ENABLED=false`.

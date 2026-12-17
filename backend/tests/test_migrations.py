@@ -26,6 +26,8 @@ DOCUMENTED_TABLES = {
     "notifications",
     "ai_suggestions",
     "rate_limit_events",
+    "email_suppressions",
+    "idempotency_keys",
 }
 
 

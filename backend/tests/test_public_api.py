@@ -103,7 +103,7 @@ def test_duplicate_enquiry_merges_within_window(
     )
     second = client.post(
         f"/api/v1/public/forms/{form_key}/enquiries",
-        json=_enquiry(message="Second question"),
+        json=_enquiry(message="Second question", course_interest="NEET"),
     )
 
     assert first.status_code == 201
@@ -114,7 +114,10 @@ def test_duplicate_enquiry_merges_within_window(
         leads = db.scalars(select(Lead)).all()
         assert len(leads) == 1
         assert leads[0].enquiry_count == 2
-        assert leads[0].message == "Second question"
+        # An unauthenticated duplicate must not rewrite stored content; the new
+        # values stay in the activity trail for a human to review.
+        assert leads[0].message == "Weekend batches?"
+        assert leads[0].course_interest == "JEE"
         duplicate_activity = db.scalar(
             select(Activity).where(
                 Activity.type == ActivityType.DUPLICATE_ENQUIRY.value
@@ -122,6 +125,7 @@ def test_duplicate_enquiry_merges_within_window(
         )
         assert duplicate_activity is not None
         assert duplicate_activity.metadata_["message"] == "Second question"
+        assert duplicate_activity.metadata_["course_interest"] == "NEET"
 
 
 def test_honeypot_returns_receipt_and_creates_nothing(

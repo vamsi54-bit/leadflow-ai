@@ -521,8 +521,8 @@ export function AutomationPage() {
           {allLogged ? (
             <p className="mt-2 flex items-start gap-1.5 text-caption text-ink-tertiary">
               <CircleAlert className="mt-0.5 size-3 shrink-0" strokeWidth={1.75} aria-hidden />
-              Every automated message in this build is recorded only. The interface will not claim a
-              delivery that did not happen.
+              Every message shown here was recorded only, not transmitted. The interface never
+              claims a delivery that did not happen.
             </p>
           ) : null}
         </div>

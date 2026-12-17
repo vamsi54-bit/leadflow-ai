@@ -1,8 +1,8 @@
 # Database Schema — LeadFlow AI
 
-**Status:** Living document; current through Phase 8
-**Version:** 1.0
-**Last updated:** 2026-12-14
+**Status:** Living document; current through the production-hardening changes
+**Version:** 1.1
+**Last updated:** 2026-12-16
 **Target:** SQLite 3.4x in development, PostgreSQL 15+ in production, via SQLAlchemy 2.0 + Alembic
 
 This document is normative. Column names, types and constraints here are what the ORM models
@@ -28,7 +28,8 @@ must produce in Phase 4 and what the API responses must expose in Phase 5.
 
 **Referential actions:** children of a lead (`lead_notes`, `follow_ups`, `ai_suggestions`)
 `ON DELETE CASCADE`. Audit-ish rows (`activities`, `notifications`, `automation_runs`) keep their
-history and `SET NULL` for the lead/run reference.
+history and `SET NULL` for the lead/run reference. The operational tables `email_suppressions` and
+`idempotency_keys` are documented in §3.14 and §3.15.
 
 ---
 
@@ -440,9 +441,11 @@ Delivery record. One row per attempt that reached the "send" step.
 | `sent_at` | TIMESTAMPTZ | | NULL | |
 | `created_at` | TIMESTAMPTZ | ✔ | now() | |
 
-Status meanings: `queued` created, `sent` provider accepted, `failed` provider rejected,
-`suppressed` intentionally not sent (disabled, no recipient, archived lead), `logged` no provider
-configured — the automation ran and the intent is recorded, nothing was transmitted.
+Status meanings: `queued` created, `sent` provider accepted (2xx), `failed` provider rejected or
+delivery status unknown, `suppressed` intentionally not sent (disabled, no recipient, archived
+lead, recipient on the suppression list, or a daily recipient/workspace/global cap reached), and
+`logged` no provider configured — the automation ran and the intent is recorded, nothing was
+transmitted.
 
 Indexes: `ix_notifications_org_created (organization_id, created_at DESC)`, `ix_notifications_status (status)`, `ix_notifications_lead (lead_id)`.
 
@@ -496,7 +499,45 @@ Generic sliding-window counter store.
 | `created_at` | TIMESTAMPTZ | ✔ | now() | Event time |
 
 Index: `ix_rate_limit_bucket_created (bucket, created_at)`. A maintenance step on each scheduler
-tick deletes rows older than 24 hours.
+tick deletes rows older than 24 hours. Email-cap buckets share this table
+(`email:recipient:<hash>`, `email:workspace:<id>`, `email:global`).
+
+### 3.14 `email_suppressions`
+
+Persisted suppression list. A row stops all automated delivery to that address, either for one
+workspace (`organization_id` set) or globally (`organization_id` NULL).
+
+| Column | Type | NN | Default | Notes |
+|---|---|---|---|---|
+| `id` | UUID | yes | uuid4 | PK |
+| `organization_id` | UUID |  | NULL | FK → organizations `ON DELETE CASCADE`; NULL = global |
+| `email` | VARCHAR(254) | yes | — | Normalised lowercase address |
+| `reason` | VARCHAR(40) | yes | `manual` | e.g. `manual`, `bounce`, `complaint` |
+| `created_at` | TIMESTAMPTZ | yes | now() | |
+
+Partial unique indexes make suppression idempotent per scope:
+`uq_email_suppressions_org_email (organization_id, email) WHERE organization_id IS NOT NULL` and
+`uq_email_suppressions_global_email (email) WHERE organization_id IS NULL`. There is also
+`ix_email_suppressions_created (created_at)`.
+
+### 3.15 `idempotency_keys`
+
+Client-supplied retry keys for `POST /leads` and public enquiries. The unique
+`(organization_id, endpoint, key)` constraint is the concurrency guard.
+
+| Column | Type | NN | Default | Notes |
+|---|---|---|---|---|
+| `id` | UUID | yes | uuid4 | PK |
+| `organization_id` | UUID | yes | — | FK → organizations `ON DELETE CASCADE` |
+| `endpoint` | VARCHAR(80) | yes | — | Stable route identifier |
+| `key` | VARCHAR(128) | yes | — | Validated client header value |
+| `request_hash` | CHAR(64) | yes | — | SHA-256 of the canonical request body |
+| `response_status` | INTEGER | yes | `0` | `0` = reserved/in progress; otherwise the replay status |
+| `response_body` | JSON |  | NULL | Stored `201` body for replay |
+| `created_at` | TIMESTAMPTZ | yes | now() | |
+| `expires_at` | TIMESTAMPTZ | yes | — | Replay window (`IDEMPOTENCY_TTL_HOURS`, default 24 h) |
+
+Index: `ix_idempotency_expires (expires_at)`; the scheduler purges expired rows.
 
 ---
 
@@ -650,16 +691,20 @@ non-demo organization. Seeding the sample dataset is Phase 10 work.
 
 | Data | Retention | Notes |
 |---|---|---|
-| Leads | Until soft-deleted; soft-deleted rows purged after 30 days by a documented maintenance job | Recovery window |
-| Activities | 24 months | Audit trail |
+| Leads | Until soft-deleted; soft-deleted rows purged after 30 days by the scheduler purge job | Configurable via `LEAD_SOFT_DELETE_RETENTION_DAYS`; recovery window |
+| Activities | 24 months | Configurable audit trail |
 | Notifications | 12 months | Delivery evidence |
-| Automation runs | 12 months | Debugging |
+| Automation runs | 12 months | Debugging; only completed/skipped/failed runs are purged |
 | AI suggestions | 12 months, or when the lead is purged | Cached output may contain lead content |
-| Sessions | Deleted 30 days after expiry | No value in keeping |
+| Sessions | Deleted 30 days after expiry or revocation | No value in keeping |
+| Password reset tokens | 7 days after expiry/use | Audit/debug window, then purged |
 | Rate-limit events | 24 hours | Turns over constantly |
+| Idempotency records | As soon as `expires_at` passes (default 24 h) | Prevents unbounded growth |
 
-Export and deletion requests are handled manually in v1 (documented in the README); a per-user
-export endpoint is a post-v1 item.
+The scheduler runs `purge_expired_records` on every tick. `DATA_RETENTION_ENABLED=false` is an
+explicit forensic hold and disables the whole job; individual windows are configurable. Export and
+deletion requests are handled through the documented runbook in
+`docs/PRIVACY_AND_DATA_REQUESTS.md`.
 
 ---
 

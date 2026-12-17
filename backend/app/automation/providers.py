@@ -1,10 +1,14 @@
 """Email delivery abstraction.
 
-This build deliberately ships no real sender. The only provider is
-``RecordedOnlyProvider``: a notification row is written with
-``status='logged'`` and ``provider='recorded_only'``, and the API/UI must say the
-message was recorded, not sent. A future provider implements the same protocol
-without changing the engine.
+``RecordedOnlyProvider`` is used when no provider is configured: a notification
+row is written with ``status='logged'`` and ``provider='recorded_only'``, and the
+API/UI says the message was recorded rather than sent. ``BrevoEmailProvider``
+performs the real HTTPS delivery when configured.
+
+Ambiguous transport failures (timeouts, connection resets, unreadable 2xx
+responses) are deliberately *not* retried automatically. The request may have
+reached the provider, so a retry could send the same message twice; operators
+reconcile those rows from the delivery log instead.
 """
 
 from __future__ import annotations
@@ -100,25 +104,53 @@ class BrevoEmailProvider:
 
         try:
             with urlopen(request, timeout=self.timeout) as response:
-                result = json.loads(response.read())
+                raw_body = response.read()
+
+            # A 2xx response means Brevo accepted the message. If the body is
+            # not the documented JSON we still record success: retrying could
+            # deliver a second copy. Only the message id is lost.
+            message_id: str | None = None
+            try:
+                parsed = json.loads(raw_body)
+            except (json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError):
+                logger.warning(
+                    "Brevo returned a 2xx response with an unreadable body; "
+                    "recording the message as sent without a provider id."
+                )
+            else:
+                if isinstance(parsed, dict):
+                    value = parsed.get("messageId")
+                    if isinstance(value, str) and value:
+                        message_id = value
 
             return DeliveryResult(
                 status=NotificationStatus.SENT,
                 provider=self.name,
-                provider_message_id=result.get("messageId"),
+                provider_message_id=message_id,
             )
 
         except HTTPError as exc:
+            # 429 and 5xx are definite rejections: retry with backoff. Other
+            # 4xx responses are permanent and must not be retried.
+            transient = exc.code == 429 or 500 <= exc.code < 600 or exc.code in {
+                408,
+                425,
+            }
             raise ProviderError(
                 code=f"brevo_http_{exc.code}",
                 message=f"Brevo returned HTTP {exc.code}",
-                transient=exc.code == 429,
+                transient=transient,
             ) from exc
 
-        except (URLError, TimeoutError) as exc:
+        except (URLError, TimeoutError, OSError) as exc:
+            # The request may have reached Brevo before the connection failed.
+            # Retrying is unsafe because it can duplicate a delivered email.
             raise ProviderError(
-                code="brevo_connection_error",
-                message="Email provider connection failed.",
+                code="brevo_delivery_unknown",
+                message=(
+                    "The email provider connection failed; delivery status is "
+                    "unknown and the message was not retried automatically."
+                ),
                 transient=False,
             ) from exc
 

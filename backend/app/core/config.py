@@ -51,6 +51,24 @@ class Settings(BaseSettings):
 
     # Database
     database_url: str = "sqlite:///./data/leadflow.db"
+    # Neon/pgbouncer transaction pooling rejects server-side prepared
+    # statements. This is auto-enabled for Neon "-pooler" hosts and can be
+    # forced for any other transaction-pooling proxy.
+    db_disable_prepared_statements: bool = False
+
+    # Reverse proxy handling. This is the number of proxy hops *this
+    # application* trusts at the right-hand end of X-Forwarded-For. Render
+    # appends the peer address it observed, so a direct Render deployment uses
+    # 1. Keep this at 0 for local development or a directly exposed server.
+    trusted_proxy_hops: int = Field(default=0, ge=0, le=5)
+
+    # Request body ceilings. The API is JSON-only, so these stay small.
+    max_request_body_bytes: int = Field(
+        default=65_536, ge=1_024, le=10_485_760
+    )
+    public_max_request_body_bytes: int = Field(
+        default=16_384, ge=1_024, le=1_048_576
+    )
 
     # Authentication (used from Phase 5 onward)
     jwt_secret_key: str = "dev-only-insecure-secret-change-before-production"
@@ -86,8 +104,12 @@ class Settings(BaseSettings):
     # off in production unless explicitly enabled with EXPOSE_API_DOCS=true.
     expose_api_docs: bool | None = None
 
-    # Public enquiry form
+    # Public enquiry form. The IP bucket and the normalised email+phone bucket
+    # are consumed atomically, so a caller cannot exhaust one and evade the
+    # other.
     enquiry_rate_limit_per_hour: int = Field(default=5, ge=1, le=100)
+    enquiry_identifier_rate_limit_per_hour: int = Field(default=3, ge=1, le=100)
+    public_form_rate_limit_per_hour: int = Field(default=120, ge=1, le=10_000)
 
     # Optional email provider — blank means "record intent only".
     email_provider: str | None = None
@@ -98,6 +120,27 @@ class Settings(BaseSettings):
     smtp_username: str | None = None
     smtp_password: str | None = None
     email_from: str | None = None
+    # Additive outbound-email caps. All three buckets must have room before a
+    # message is handed to a real provider.
+    email_rate_limit_per_recipient_per_day: int = Field(default=5, ge=1, le=100)
+    email_rate_limit_per_workspace_per_day: int = Field(
+        default=200, ge=1, le=10_000
+    )
+    email_rate_limit_global_per_day: int = Field(default=300, ge=1, le=100_000)
+
+    # Data retention. The scheduler applies these limits; set
+    # DATA_RETENTION_ENABLED=false only for a deliberate forensic hold.
+    data_retention_enabled: bool = True
+    lead_soft_delete_retention_days: int = Field(default=30, ge=1, le=3650)
+    session_retention_days: int = Field(default=30, ge=1, le=3650)
+    activity_retention_days: int = Field(default=730, ge=30, le=3650)
+    notification_retention_days: int = Field(default=365, ge=30, le=3650)
+    automation_run_retention_days: int = Field(default=365, ge=30, le=3650)
+    ai_suggestion_retention_days: int = Field(default=365, ge=30, le=3650)
+    password_reset_token_retention_days: int = Field(default=7, ge=1, le=90)
+
+    # Client-supplied Idempotency-Key replay window.
+    idempotency_ttl_hours: int = Field(default=24, ge=1, le=168)
 
     # Optional AI provider. Generation stays off unless AI_ENABLED=true, a
     # supported provider is selected and its key is present. A blank or invalid
@@ -229,6 +272,21 @@ class Settings(BaseSettings):
                     "SCHEDULER_TRIGGER_TOKEN must be a random value of at least 32 "
                     "characters when APP_ENV=production."
                 )
+            if self.email_provider is not None:
+                if self.email_provider != "brevo":
+                    raise ValueError(
+                        "EMAIL_PROVIDER must be blank or 'brevo' when "
+                        "APP_ENV=production."
+                    )
+                if not self.brevo_api_key or not self.email_from:
+                    raise ValueError(
+                        "BREVO_API_KEY and EMAIL_FROM are required when "
+                        "EMAIL_PROVIDER=brevo in production."
+                    )
+        if self.public_max_request_body_bytes > self.max_request_body_bytes:
+            raise ValueError(
+                "PUBLIC_MAX_REQUEST_BODY_BYTES cannot exceed MAX_REQUEST_BODY_BYTES."
+            )
         return self
 
     @property
@@ -238,6 +296,13 @@ class Settings(BaseSettings):
     @property
     def frontend_origins(self) -> list[str]:
         return [origin for origin in self.frontend_origin.split(",") if origin]
+
+    @property
+    def primary_frontend_origin(self) -> str:
+        """The first configured origin, used for links in outbound email."""
+
+        origins = self.frontend_origins
+        return origins[0] if origins else "http://localhost:5173"
 
     @property
     def api_docs_enabled(self) -> bool:

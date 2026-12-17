@@ -11,7 +11,10 @@ services:
     autoDeployTrigger: off
     buildCommand: pip install -r requirements.txt
     # Migrations are idempotent and run before the server accepts traffic.
-    startCommand: 'alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*"'
+    # Do NOT add --forwarded-allow-ips="*": that makes Uvicorn take the
+    # leftmost X-Forwarded-For entry, which the caller can forge. The app
+    # resolves the address itself from TRUSTED_PROXY_HOPS.
+    startCommand: 'alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT'
     healthCheckPath: /health
     envVars:
       - key: APP_ENV
@@ -34,8 +37,44 @@ services:
         value: "60"
       - key: AI_ENABLED
         value: "false"
+      # Render appends the peer it observed to X-Forwarded-For, so one trusted
+      # hop selects that rightmost entry. Raise only for an extra CDN hop.
+      - key: TRUSTED_PROXY_HOPS
+        value: "1"
+      # Neon's pooled host is detected automatically; set this if another
+      # transaction-pooling proxy is used instead.
+      - key: DB_DISABLE_PREPARED_STATEMENTS
+        value: "false"
+      - key: MAX_REQUEST_BODY_BYTES
+        value: "65536"
+      - key: PUBLIC_MAX_REQUEST_BODY_BYTES
+        value: "16384"
+      # Extra public-form abuse buckets.
+      - key: ENQUIRY_IDENTIFIER_RATE_LIMIT_PER_HOUR
+        value: "3"
+      - key: PUBLIC_FORM_RATE_LIMIT_PER_HOUR
+        value: "120"
+      # Outbound email caps and retention defaults.
+      - key: EMAIL_RATE_LIMIT_PER_RECIPIENT_PER_DAY
+        value: "5"
+      - key: EMAIL_RATE_LIMIT_PER_WORKSPACE_PER_DAY
+        value: "200"
+      - key: EMAIL_RATE_LIMIT_GLOBAL_PER_DAY
+        value: "300"
+      - key: DATA_RETENTION_ENABLED
+        value: "true"
+      - key: IDEMPOTENCY_TTL_HOURS
+        value: "24"
       # Set these in the Render Dashboard / Blueprint prompt. Never commit them.
       - key: DATABASE_URL
         sync: false
       - key: FRONTEND_ORIGIN
+        sync: false
+      # Leave EMAIL_PROVIDER blank to record intent only. Set it to "brevo"
+      # and supply both secrets to transmit real email.
+      - key: EMAIL_PROVIDER
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: EMAIL_FROM
         sync: false

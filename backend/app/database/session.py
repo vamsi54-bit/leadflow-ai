@@ -34,12 +34,26 @@ def _ensure_sqlite_directory(database_url: str) -> None:
     Path(url.database).expanduser().parent.mkdir(parents=True, exist_ok=True)
 
 
+def _is_neon_pooler(database_url: str) -> bool:
+    """Neon's PgBouncer endpoint is named ``...-pooler...``."""
+
+    url = make_url(database_url)
+    host = (url.host or "").lower()
+    return "-pooler" in host
+
+
 def build_engine(settings: Settings) -> Engine:
     """Create a SQLAlchemy engine from validated settings.
 
     SQLite needs ``check_same_thread=False`` because FastAPI runs synchronous
     route handlers in a worker thread. In-memory databases additionally need a
     ``StaticPool`` so every session sees the same database.
+
+    Neon's pooled endpoint runs PgBouncer in transaction mode, which cannot
+    carry server-side prepared statements between transactions. psycopg 3
+    prepares automatically after a few executions, so the threshold is
+    disabled for a ``-pooler`` host (or when the operator sets
+    ``DB_DISABLE_PREPARED_STATEMENTS=true``).
     """
 
     database_url = settings.resolved_database_url
@@ -62,7 +76,19 @@ def build_engine(settings: Settings) -> Engine:
 
         return engine
 
-    return create_engine(database_url, pool_pre_ping=True, pool_recycle=1800)
+    connect_args: dict[str, object] = {}
+    if (
+        settings.db_disable_prepared_statements
+        or _is_neon_pooler(database_url)
+    ):
+        # psycopg 3 accepts ``None`` to prepare nothing at all.
+        connect_args["prepare_threshold"] = None
+    return create_engine(
+        database_url,
+        pool_pre_ping=True,
+        pool_recycle=1800,
+        connect_args=connect_args,
+    )
 
 
 def build_session_factory(engine: Engine) -> sessionmaker[Session]:

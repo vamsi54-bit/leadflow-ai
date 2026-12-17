@@ -34,6 +34,7 @@ from app.automation.providers import (
 )
 from app.automation.templates import format_due_at, render_template
 from app.core.config import Settings
+from app.core.rate_limit import RateLimiter
 from app.database.types import utcnow
 from app.models.automation import Automation, AutomationRun
 from app.models.enums import (
@@ -54,6 +55,8 @@ from app.models.organization import Organization
 from app.models.rate_limit import RateLimitEvent
 from app.models.user import User
 from app.services.activity import record_activity
+from app.services.email_safety import email_send_rules, is_suppressed
+from app.services.retention import purge_expired_records
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +84,7 @@ class TickResult:
     enqueued_follow_ups: int = 0
     enqueued_inactive_leads: int = 0
     pruned_rate_limit_events: int = 0
+    purged_records: int = 0
     execution: ExecutionSummary = ExecutionSummary()
 
 
@@ -310,6 +314,12 @@ def _record_delivery_activity(
     elif result.status is NotificationStatus.FAILED:
         activity_type = ActivityType.NOTIFICATION_FAILED
         summary = f"Notification failed for '{automation.name}'."
+    elif result.status is NotificationStatus.SUPPRESSED:
+        activity_type = ActivityType.AUTOMATION_RUN
+        summary = (
+            f"Notification for '{automation.name}' was suppressed by the "
+            "recipient list or a daily sending cap."
+        )
     else:
         activity_type = ActivityType.AUTOMATION_RUN
         summary = (
@@ -364,6 +374,90 @@ def _send_email(
             skip_reason="no_recipient",
         )
         return "skipped"
+
+    if is_suppressed(db, run.organization_id, recipient):
+        _store_notification(
+            db,
+            run=run,
+            lead_id=lead.id,
+            recipient=recipient,
+            subject="",
+            body="",
+            result=DeliveryResult(
+                status=NotificationStatus.SUPPRESSED,
+                provider=provider.name,
+                error_message="This recipient is on the suppression list.",
+            ),
+            now=now,
+        )
+        _record_delivery_activity(
+            db,
+            run=run,
+            automation=automation,
+            lead=lead,
+            result=DeliveryResult(
+                status=NotificationStatus.SUPPRESSED,
+                provider=provider.name,
+            ),
+            now=now,
+        )
+        _finish(
+            db,
+            run,
+            RunStatus.SKIPPED,
+            now=now,
+            skip_reason="recipient_suppressed",
+        )
+        return "skipped"
+
+    # Daily caps apply to real transmission. Recorded-only mode already sends
+    # nothing, so it must not consume production email quota.
+    if provider.name != RECORDED_ONLY_PROVIDER:
+        limiter = RateLimiter(sessionmaker(bind=db.get_bind()))
+        decision = limiter.consume_many_in_session(
+            db,
+            email_send_rules(
+                settings,
+                organization_id=run.organization_id,
+                recipient=recipient,
+            ),
+        )
+        if not decision.allowed:
+            _store_notification(
+                db,
+                run=run,
+                lead_id=lead.id,
+                recipient=recipient,
+                subject="",
+                body="",
+                result=DeliveryResult(
+                    status=NotificationStatus.SUPPRESSED,
+                    provider=provider.name,
+                    error_message="A daily email sending cap has been reached.",
+                ),
+                now=now,
+            )
+            _record_delivery_activity(
+                db,
+                run=run,
+                automation=automation,
+                lead=lead,
+                result=DeliveryResult(
+                    status=NotificationStatus.SUPPRESSED,
+                    provider=provider.name,
+                ),
+                now=now,
+            )
+            _finish(
+                db,
+                run,
+                RunStatus.SKIPPED,
+                now=now,
+                skip_reason="email_rate_limited",
+            )
+            return "skipped"
+        # Release the advisory/write lock before the provider network call.
+        db.commit()
 
     config = automation.config or {}
     values = _template_values(
@@ -950,6 +1044,11 @@ def process_tick(
         "prune_rate_limit_events",
         lambda db: _prune_rate_limits(db, moment),
     )
+    purged = _safe_job(
+        session_factory,
+        "purge_expired_records",
+        lambda db: purge_expired_records(db, settings, now=moment).total,
+    )
 
     execution = execute_pending_runs(
         session_factory,
@@ -963,6 +1062,7 @@ def process_tick(
         enqueued_follow_ups=enqueued_follow_ups,
         enqueued_inactive_leads=enqueued_inactive,
         pruned_rate_limit_events=pruned,
+        purged_records=purged,
         execution=execution,
     )
 

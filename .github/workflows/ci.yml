@@ -1,0 +1,89 @@
+# GitHub Actions CI: tests, lint, builds and dependency audits.
+
+# Runs on every push/PR to verify the backend and frontend before review.
+# Dependency audits are read-only: they fail the run if a known vulnerability
+# is found, but never modify a lockfile.
+
+name: LeadFlow CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: leadflow-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+          pip install ruff pytest pip-audit
+
+      - name: Lint backend
+        run: ruff check backend/app backend/tests
+
+      - name: Run backend test suite
+        working-directory: backend
+        run: pytest -q
+
+      - name: Verify no new migrations are pending
+        working-directory: backend
+        run: alembic check
+
+      - name: Dependency audit (read-only)
+        run: pip-audit -r backend/requirements.txt
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: ">=22.12.0"
+          cache: "npm"
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Typecheck frontend
+        working-directory: frontend
+        run: npm run typecheck
+
+      - name: Run frontend unit tests
+        working-directory: frontend
+        run: npm test -- --run
+
+      - name: Production build
+        working-directory: frontend
+        run: npm run build
+
+      - name: Dependency audit (read-only)
+        working-directory: frontend
+        run: npm audit

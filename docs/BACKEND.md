@@ -118,8 +118,29 @@ do not create a second one under `backend/`.
 | `SCHEDULER_STALE_AFTER_MINUTES` | `10` | A `running` run older than this is recovered as abandoned |
 | `SCHEDULER_TRIGGER_TOKEN` | blank | Shared secret for `POST /api/v1/internal/scheduler/tick` (`X-Scheduler-Token`). Blank hides the route (404) outside production; production requires a random value ≥32 chars. Compared in constant time |
 | `EXPOSE_API_DOCS` | unset | `/api/docs`, `/api/redoc`, `/api/openapi.json`. Defaults on outside production and off in production unless explicitly `true` |
-| `ENQUIRY_RATE_LIMIT_PER_HOUR` | `5` | 1–100 |
-| `EMAIL_PROVIDER`, `SMTP_*`, `EMAIL_FROM` | blank | No email transport is implemented yet: delivery is recorded as `status='logged'`, `provider='recorded_only'`, `sent_at=null` even when these are set. Reserved for a later phase. |
+| `ENQUIRY_RATE_LIMIT_PER_HOUR` | `5` | Per-IP public enquiry window (1–100) |
+| `ENQUIRY_IDENTIFIER_RATE_LIMIT_PER_HOUR` | `3` | Per normalised email+phone window; consumed atomically with the IP bucket (1–100) |
+| `PUBLIC_FORM_RATE_LIMIT_PER_HOUR` | `120` | Per-IP reads of a public form key (1–10,000) |
+| `TRUSTED_PROXY_HOPS` | `0` | Number of trusted reverse-proxy hops at the right of `X-Forwarded-For`. Use `1` on Render; `0` ignores the header entirely |
+| `MAX_REQUEST_BODY_BYTES` | `65536` | JSON body ceiling outside the public form |
+| `PUBLIC_MAX_REQUEST_BODY_BYTES` | `16384` | JSON body ceiling for `/api/v1/public/*`; may not exceed the general ceiling |
+| `EMAIL_PROVIDER` | blank | Blank records intent only (`recorded_only`). `brevo` transmits through Brevo and requires `BREVO_API_KEY` and `EMAIL_FROM` in production |
+| `BREVO_API_KEY` | blank | Backend-only Brevo API key; never logged |
+| `BREVO_TIMEOUT_SECONDS` | `10` | Provider request timeout (1–60) |
+| `EMAIL_FROM` | blank | Verified Brevo sender address used as `sender.email` |
+| `EMAIL_RATE_LIMIT_PER_RECIPIENT_PER_DAY` | `5` | Additive daily cap per normalised recipient |
+| `EMAIL_RATE_LIMIT_PER_WORKSPACE_PER_DAY` | `200` | Additive daily cap per workspace |
+| `EMAIL_RATE_LIMIT_GLOBAL_PER_DAY` | `300` | Additive daily cap across the deployment |
+| `DATA_RETENTION_ENABLED` | `true` | Scheduler runs the purge job each tick; `false` is a deliberate forensic hold |
+| `LEAD_SOFT_DELETE_RETENTION_DAYS` | `30` | Soft-deleted leads are permanently removed after this window |
+| `SESSION_RETENTION_DAYS` | `30` | Expired/revoked sessions are removed after this window |
+| `ACTIVITY_RETENTION_DAYS` | `730` | Activity history window |
+| `NOTIFICATION_RETENTION_DAYS` | `365` | Delivery-log window |
+| `AUTOMATION_RUN_RETENTION_DAYS` | `365` | Completed run window |
+| `AI_SUGGESTION_RETENTION_DAYS` | `365` | Stored suggestion window |
+| `PASSWORD_RESET_TOKEN_RETENTION_DAYS` | `7` | Expired/used reset tokens are kept this long for audit before purging |
+| `IDEMPOTENCY_TTL_HOURS` | `24` | Client `Idempotency-Key` replay window (1–168) |
+| `DB_DISABLE_PREPARED_STATEMENTS` | `false` | Disable psycopg prepared statements; auto-enabled for Neon `-pooler` hosts |
 | `AI_ENABLED` | `false` | Master switch. Generation is unavailable unless this is `true` **and** a supported provider and key are configured. |
 | `AI_PROVIDER` | `gemini` | Only `gemini` is implemented; any other value reports `enabled=false` with a clear reason. |
 | `GEMINI_API_KEY` | blank | Backend-only secret. Blank means `enabled=false`; it is never logged or sent to the browser. |
@@ -405,9 +426,10 @@ The public form is unauthenticated and keyed by `organizations.public_form_key`.
 only the display name, course suggestions and intro. Submissions require an email or phone; a filled
 honeypot returns a plausible `201` receipt and writes nothing. A matching non-deleted lead (same
 normalised email or phone within 90 days) is merged: `enquiry_count` rises, a `duplicate_enquiry`
-activity is appended and `duplicate: true` is returned without a second lead. Genuinely new leads
-queue `lead_created` automation runs, whose delivery remains log-only. Rate limiting happens before
-validation.
+activity is appended and `duplicate: true` is returned without a second lead. The duplicate never
+rewrites the stored message, course interest or contact fields; the new values are kept in the
+activity metadata for a human to review. Genuinely new leads queue `lead_created` automation runs,
+whose delivery uses the configured provider. Rate limiting happens before validation.
 
 Demo reset requires `organization.is_demo`. It deletes leads (with cascading notes/follow-ups),
 activity, automation runs and notifications in one transaction and returns the deleted counts. It
@@ -436,19 +458,27 @@ they inject a fake provider or fake HTTP transport.
 Runs use the canonical Phase 4 states `queued`, `running`, `succeeded`, `failed` and `skipped`.
 The phase brief's "pending/completed" wording maps to `queued`/`succeeded`.
 
-- Each tick runs `recover_stale_runs`, drains due follow-up reminders, detects inactive leads and
-  then executes a batch of runs. Jobs are isolated: one failing job logs and the rest still run.
+- Each tick runs `recover_stale_runs`, drains due follow-up reminders, detects inactive leads,
+  prunes old rate-limit events, applies the configured retention purge, then executes a batch of
+  runs. Jobs are isolated: one failing job logs and the rest still run.
 - A run is claimed with a conditional `UPDATE ... WHERE status='queued'` that increments
   `attempt_count`; only one worker can win, and the loser returns `already_claimed`. The session is
   expired after the claim so the executor reads the post-claim row rather than stale identity-map
   values.
-- Delivery happens through the provider abstraction. Every automation uses the
-  `recorded_only` provider in this build: it writes a notification row with `status='logged'` and
-  `provider='recorded_only'`, plus an activity, and transmits nothing. Setting `EMAIL_PROVIDER`
-  does not make mail real.
-- Provider errors store a `failed` notification. Transient errors retry after 1, 5 and 25 minutes
-  (max `AUTOMATION_MAX_ATTEMPTS`); non-transient errors stay terminal. `scheduled_for` is cleared
-  when no retry remains.
+- Delivery happens through the provider abstraction. With no provider configured,
+  `RecordedOnlyProvider` writes a notification row with `status='logged'`,
+  `provider='recorded_only'`, plus an activity, and transmits nothing. With
+  `EMAIL_PROVIDER=brevo` and credentials, `BrevoEmailProvider` performs the HTTPS call and records
+  `status='sent'` only after a 2xx response.
+- Before a real send, the engine checks the workspace/global suppression list and three additive
+  daily caps (recipient, workspace, global). A suppressed or capped run is skipped with reason
+  `recipient_suppressed` or `email_rate_limited`, records a `suppressed` notification and is not
+  retried.
+- Provider errors store a `failed` notification. Definite transient failures (429, 5xx, 408, 425)
+  retry after 1, 5 and 25 minutes (max `AUTOMATION_MAX_ATTEMPTS`); other 4xx responses are terminal.
+  Ambiguous post-send failures (timeout, connection reset, unreadable 2xx response) are never
+  retried automatically because that could send a duplicate; the row says delivery status is
+  unknown. A readable 2xx response is recorded as sent even if its body is malformed.
 - Idempotency keys are derived server-side from the automation, lead and trigger context (for
   reminders, the follow-up and due timestamp). Replaying an event returns the existing run instead
   of creating a second one.
@@ -563,15 +593,23 @@ using the real migration.
 - Template values are HTML-escaped before interpolation, so a lead name cannot inject markup into a
   notification body.
 - Runs are claimed atomically and idempotency keys are generated server-side; clients cannot force
-  duplicate execution or supply keys.
-- Notification recipients are resolved server-side from the lead or workspace owner. Delivery is
-  log-only, and the API never claims an email was sent when it was only recorded.
+  duplicate execution or supply keys. `POST /leads` and the public enquiry endpoint additionally
+  accept a client `Idempotency-Key`; a replay returns the stored response with
+  `Idempotent-Replay: true`, and a reserved-but-unfinished key returns `409`.
+- Notification recipients are resolved server-side from the lead or workspace owner. The API only
+  reports `sent` after a provider 2xx; recorded-only mode is reported as `logged`, and suppression or
+  a cap is reported as `suppressed`.
+- Rate-limit client addresses come from the configured trusted proxy hops, never from an
+  unvalidated leftmost `X-Forwarded-For`. Request bodies have a general 64 KiB ceiling and a 16 KiB
+  public-form ceiling.
+- The scheduler purges soft-deleted leads, stale sessions/reset tokens, old activities,
+  notifications, runs and AI suggestions on a configurable schedule. `DATA_RETENTION_ENABLED=false`
+  is an explicit forensic hold.
 
 ---
 
 ## 10. Out of scope until later phases
 
-- Actual email/SMS transmission and provider credentials (later phase)
 - Seeding a demo workspace with sample records (not implemented; `/demo/reset` only clears)
 - Live provider deployment and Neon provisioning (owner action required; prepared in Phase 10)
 - Automated backups (not implemented; see `docs/BACKUP_AND_RECOVERY.md`)
@@ -590,9 +628,9 @@ Known Phase 7 limitations:
 
 Known Phase 6 limitations that still apply:
 
-- Delivery is always log-only (`status='logged'`, `provider='recorded_only'`). No network call is
-  made even when `EMAIL_PROVIDER` is set; a real provider adapter and end-to-end test are future
-  work.
+- With no provider configured, delivery is recorded only (`status='logged'`,
+  `provider='recorded_only'`) and no network call is made. Configuring `EMAIL_PROVIDER=brevo` with a
+  key and verified sender enables real transmission; suppression and daily caps still apply.
 - The notification table doubles as the in-app feed; read/unread state is not implemented.
 - On the free Render service the in-process scheduler sleeps with the service (spin-down after
   15 minutes idle). The prepared external trigger is best effort, not a delivery guarantee.
@@ -700,7 +738,7 @@ no external calls and no Git commit were made in this phase.
 | Scheduler shutdown | Stopped with the lifespan; no orphan task |
 | Register + lead create | `201`; two `lead_created` runs queued (one per enabled default workflow) |
 | Scheduler execution | With `SCHEDULER_POLL_SECONDS=2`, both runs became `succeeded` without a manual tick |
-| Notification records | `total=2`, both `status=logged`, `provider=recorded_only` |
+| Notification records | `total=2`, both `status=logged`, `provider=recorded_only` (smoke run had no provider configured) |
 | Follow-up create | `201`; due date 2 hours ahead appears in the `today` bucket/count for the org timezone |
 | Follow-up complete | `204`; the follow-up then appears under `scope=completed` |
 | Automations list | `200`, five workflows, two enabled by default |

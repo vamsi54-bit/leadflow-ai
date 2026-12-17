@@ -4,28 +4,36 @@ Lead management and automation for coaching institutes and enquiry-driven busine
 
 > **Every enquiry matters. Never lose a lead again.**
 
-**Status:** Phase 10 complete (prepared and locally verified). The React product UI talks to the
-FastAPI `/api/v1` backend with real authentication, leads, notes, follow-ups, automations,
-notifications, dashboard, analytics, public enquiries and demo clearing. Deployment for the ?0
-free-tier stack ? Cloudflare Pages frontend, Render Free Python web service and Neon Free
-PostgreSQL ? is prepared and locally verified against PostgreSQL 17; live provider deployment is
-**not deployed / not verified** because it requires the owner's Cloudflare, Render and Neon accounts
-and secrets. Awaiting approval before any live deploy or Phase 11.
+**Status:** Phase 10 complete (prepared and locally verified), with production-hardening fixes
+applied. The React product UI talks to the FastAPI `/api/v1` backend with real authentication,
+leads, notes, follow-ups, automations, notifications, dashboard, analytics, public enquiries and
+demo clearing. Deployment for the ₹0 free-tier stack — Cloudflare Workers static assets, Render
+Free Python web service and Neon Free PostgreSQL — is prepared and locally verified against
+PostgreSQL 17; live provider deployment is **not deployed / not verified** because it requires the
+owner's Cloudflare, Render and Neon accounts and secrets. Awaiting approval before any live deploy
+or Phase 11.
 
 Live behaviour worth knowing:
 
-- Email/SMS delivery is log-only: notifications are recorded with `status=logged`,
-  `provider=recorded_only` and `sent_at=null`; nothing is transmitted.
+- Email delivery is provider-backed. With `EMAIL_PROVIDER=brevo`, `BREVO_API_KEY` and `EMAIL_FROM`
+  set, acknowledgement/reminder/owner notifications are transmitted through Brevo. With no provider
+  configured, notifications are recorded with `status=logged`, `provider=recorded_only` and
+  `sent_at=null`; nothing is transmitted and the UI says so.
+- Outbound email is gated by a suppression list plus per-recipient, per-workspace and global daily
+  caps. Capped or suppressed runs are skipped and recorded as `suppressed`, not retried.
 - AI is opt-in. Without `AI_ENABLED=true`, `AI_PROVIDER=gemini` and `GEMINI_API_KEY`, generation
   returns `503 ai_unavailable`; stored suggestions can still be reviewed. Nothing is ever sent or
   applied automatically.
-- Password-reset email is not sent. In development the reset link is written to the backend log.
+- Password-reset links are sent through the same provider pipeline. In development the link is also
+  written to the backend log. The API returns the same `202` whether or not the account exists.
 - Starting without sample data is intentional; demo seeding is not implemented (`/demo/reset` only
   clears a demo workspace). No local development data is uploaded to production.
 - Hosted builds require an explicit HTTPS `VITE_API_BASE_URL`; the frontend tolerates Render's
   ~1 minute free-tier cold start with a friendly retryable error and a 75 s timeout.
 - Production requires PostgreSQL and a strong `SCHEDULER_TRIGGER_TOKEN`; an authenticated external
   scheduler trigger is available for free-tier cron (best effort, documented limits).
+- `X-Forwarded-For` is only trusted up to `TRUSTED_PROXY_HOPS` (1 on Render), so a forged header
+  cannot escape IP rate limits. Public forms also enforce an atomic email/phone identifier limit.
 ---
 
 ## What it does
@@ -48,7 +56,7 @@ Live behaviour worth knowing:
 | Routing / UI | React Router, Lucide, Recharts, React Hook Form, Zod |
 | Backend | Python + FastAPI + Pydantic + SQLAlchemy |
 | Database | SQLite (dev/test) ? PostgreSQL required for production |
-| Deployment | Cloudflare Pages Free + Render Free + Neon Free (?0 prepared) |
+| Deployment | Cloudflare Workers Free + Render Free + Neon Free (₹0 prepared) |
 | Tests | Pytest, Vitest, React Testing Library |
 
 ---
@@ -129,7 +137,9 @@ npm run build
 ```
 
 - Production builds enforce `VITE_API_BASE_URL` (HTTPS except localhost for local smoke tests).
-- `frontend/public/_redirects` and `_headers` are copied into `dist/` for Cloudflare Pages.
+- `frontend/wrangler.jsonc` serves `dist/` with Workers static assets and
+  `not_found_handling: single-page-application`, so React Router deep links work without a
+  `_redirects` file.
 
 Full backend details: `docs/BACKEND.md`. Environment and tooling: `docs/SETUP.md`.
 Phase 9 test results, defects fixed, and open limitations: `docs/QA_REPORT.md`.
@@ -138,13 +148,13 @@ Phase 9 test results, defects fixed, and open limitations: `docs/QA_REPORT.md`.
 
 ## Deployment (₹0 free tier)
 
-The target architecture is **Cloudflare Pages Free** (Vite SPA), **Render Free** (FastAPI web
-service, `0.0.0.0:$PORT`, `/health` check, migrations on start) and **Neon Free PostgreSQL**
-(persistent database; Render's free Postgres expires after 30 days and is not used).
+The target architecture is **Cloudflare Workers Free** (static Vite assets), **Render Free**
+(FastAPI web service, `0.0.0.0:$PORT`, `/health` check, migrations on start) and **Neon Free
+PostgreSQL** (persistent database; Render's free Postgres expires after 30 days and is not used).
 
 | Provider | Plan | Monthly cost |
 |---|---|---|
-| Cloudflare Pages | Free | ₹0 |
+| Cloudflare Workers | Free | ₹0 |
 | Render Web Service | Free | ₹0 |
 | Neon PostgreSQL | Free | ₹0 |
 

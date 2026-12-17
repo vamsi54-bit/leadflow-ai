@@ -49,7 +49,9 @@ def _reference() -> str:
     return "LF-" + "".join(secrets.choice(alphabet) for _ in range(6))
 
 
-def _organization(db: Session, form_key: str) -> Organization:
+def organization_for_form(db: Session, form_key: str) -> Organization:
+    """Resolve the workspace from the unguessable public form key."""
+
     organization = db.scalar(
         select(Organization).where(Organization.public_form_key == form_key)
     )
@@ -59,7 +61,7 @@ def _organization(db: Session, form_key: str) -> Organization:
 
 
 def form_info(db: Session, form_key: str) -> PublicFormInfo:
-    organization = _organization(db, form_key)
+    organization = organization_for_form(db, form_key)
     return PublicFormInfo(
         organization=PublicOrganization(
             display_name=organization.display_name or organization.name
@@ -127,7 +129,7 @@ def submit(db: Session, form_key: str, payload: EnquiryCreate) -> EnquiryResult:
     automated submissions receive no signal that they were detected.
     """
 
-    organization = _organization(db, form_key)
+    organization = organization_for_form(db, form_key)
     received_at = utcnow()
 
     if payload.honeypot:
@@ -149,10 +151,10 @@ def submit(db: Session, form_key: str, payload: EnquiryCreate) -> EnquiryResult:
     if existing is not None:
         existing.enquiry_count = existing.enquiry_count + 1
         existing.last_activity_at = received_at
-        if course_interest:
-            existing.course_interest = course_interest
-        if message:
-            existing.message = message
+        # Public callers are unauthenticated: a duplicate must never be able
+        # to rewrite the stored lead's message, course interest or any other
+        # contact field. The new content is preserved in the activity trail
+        # for a human to review, and only the counters change.
         _activity(
             db,
             organization_id=organization.id,
@@ -211,4 +213,10 @@ def submit(db: Session, form_key: str, payload: EnquiryCreate) -> EnquiryResult:
     )
 
 
-__all__ = ["COURSE_SUGGESTIONS", "PUBLIC_INTRO", "form_info", "submit"]
+__all__ = [
+    "COURSE_SUGGESTIONS",
+    "PUBLIC_INTRO",
+    "form_info",
+    "organization_for_form",
+    "submit",
+]

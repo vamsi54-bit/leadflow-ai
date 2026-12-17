@@ -13,6 +13,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.automation.providers import EmailProvider, ProviderError, get_email_provider
 from app.core.config import Settings
 from app.core.errors import (
     AccountDisabledError,
@@ -320,8 +321,20 @@ def issue_password_reset_token(db: Session, user: User, settings: Settings) -> s
     return raw_token
 
 
-def request_password_reset(db: Session, email: str, settings: Settings) -> None:
-    """Always behave identically; only a real account receives a token."""
+def request_password_reset(
+    db: Session,
+    email: str,
+    settings: Settings,
+    *,
+    provider: EmailProvider | None = None,
+) -> None:
+    """Always behave identically; only a real account receives a token.
+
+    Delivery goes through the same provider abstraction as automation email.
+    Any transport failure is logged with the provider error code but never
+    surfaced to the caller, so the endpoint cannot be used to discover whether
+    an account exists or whether its address is deliverable.
+    """
 
     user = db.scalar(select(User).where(User.email == email.lower().strip()))
     if user is None or not user.is_active:
@@ -331,17 +344,37 @@ def request_password_reset(db: Session, email: str, settings: Settings) -> None:
     raw_token = issue_password_reset_token(db, user, settings)
     db.commit()
 
-    reset_link = f"{settings.frontend_origin}/reset-password?token={raw_token}"
+    reset_link = (
+        f"{settings.primary_frontend_origin}/reset-password?token={raw_token}"
+    )
     if settings.app_env == "development":
         logger.warning(
             "Password reset link for %s (development console only): %s",
             user.email,
             reset_link,
         )
-    else:
-        logger.info(
-            "Password reset token generated for user %s; delivery is deferred to "
-            "the notification pipeline.",
+
+    emailer = provider or get_email_provider(settings)
+    subject = "Reset your LeadFlow AI password"
+    body = (
+        f"Hello {user.name},\n\n"
+        "Someone requested a password reset for your LeadFlow AI account. "
+        "Open the link below to choose a new password:\n\n"
+        f"{reset_link}\n\n"
+        "This link can be used once and expires shortly. If you did not "
+        "request it, you can ignore this email."
+    )
+    try:
+        emailer.send(user.email, subject, body)
+    except ProviderError as exc:
+        logger.warning(
+            "Password reset email could not be delivered for user %s: %s",
+            user.id,
+            exc.code,
+        )
+    except Exception:  # pragma: no cover - defensive; provider failures vary
+        logger.exception(
+            "Unexpected failure sending password reset email for user %s",
             user.id,
         )
 

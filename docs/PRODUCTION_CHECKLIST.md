@@ -1,11 +1,12 @@
 # Production Checklist — LeadFlow AI
 
-Use this checklist before and after deploying the free-tier stack (Cloudflare Pages + Render Free +
+Use this checklist before and after deploying the free-tier stack (Cloudflare Workers + Render Free +
 Neon Free). Check items off only after observing the result. Never paste secrets into chat or commit
 them. Stop if any provider requests payment details or starts a paid trial.
 
-**Current phase status (2026-12-15):** locally prepared and verified; live deployment items remain
-unchecked because provider accounts/secrets are owner-controlled.
+**Current phase status (2026-12-16):** production-hardening fixes are implemented and tested
+locally; live deployment items remain unchecked because provider accounts/secrets are
+owner-controlled and no real email was sent.
 
 ---
 
@@ -26,7 +27,7 @@ unchecked because provider accounts/secrets are owner-controlled.
 - [ ] TLS enabled (`sslmode=require`) in the connection string
 - [ ] `DATABASE_URL` stored only in the Render dashboard (or locally in an untracked env file)
 - [ ] `alembic upgrade head` succeeds against Neon (or on first Render start) and
-      `alembic current` reports `0003_phase8_ai_kinds (head)`
+      `alembic current` reports `0004_phase11_safety (head)`
 - [ ] `alembic check` reports `No new upgrade operations detected`
 - [ ] Free-tier usage understood: 1 GB storage, 100 CU-hours/month, 5 GB egress, scale-to-zero
       after 5 min, PITR up to 6 hours limited to 1 GB change history, 1 manual snapshot, no
@@ -37,29 +38,35 @@ unchecked because provider accounts/secrets are owner-controlled.
 - [ ] Service type Web Service, runtime Python 3.12.10, plan **Free**, region chosen (Singapore in
       `render.yaml`)
 - [ ] Root directory `backend`; build `pip install -r requirements.txt`
-- [ ] Start command: `alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*"`
+- [ ] Start command: `alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+      (no `--forwarded-allow-ips="*"`; the app trusts only `TRUSTED_PROXY_HOPS`)
 - [ ] Health check path `/health`; auto-deploy disabled if deploys should be manual
 - [ ] `APP_ENV=production`, `DEBUG=false`, `LOG_LEVEL=INFO`
 - [ ] `JWT_SECRET_KEY` random ≥32 chars, unique to production, not the placeholder
 - [ ] `SCHEDULER_TRIGGER_TOKEN` random ≥32 chars, different from the JWT secret
-- [ ] `FRONTEND_ORIGIN` is the exact `https://` Pages origin (comma-separated for extras)
+- [ ] `FRONTEND_ORIGIN` is the exact `https://` Workers origin (comma-separated for extras)
+- [ ] `TRUSTED_PROXY_HOPS=1` on Render
 - [ ] `EXPOSE_API_DOCS=false` (default in production)
 - [ ] `DATABASE_URL` points to Neon PostgreSQL (not SQLite, not Render Free Postgres)
+- [ ] Pooled Neon host is used and prepared statements are disabled automatically (or
+      `DB_DISABLE_PREPARED_STATEMENTS=true` for another pooler)
+- [ ] `EMAIL_PROVIDER`, `BREVO_API_KEY` and `EMAIL_FROM` are either all set for real delivery or all
+      blank for recorded-only mode
 - [ ] `/health` returns `200` and `/health/ready` returns `{"status":"ok","database":"ok"}`
 - [ ] `/api/docs`, `/api/redoc`, `/api/openapi.json` return `404`
 - [ ] Logs show the redacted database URL only (no password/query string)
 
-## D. Cloudflare Pages Free frontend
+## D. Cloudflare Workers Free frontend
 
 - [ ] Free plan confirmed; no custom domain or paid add-on purchased
-- [ ] Repository connected (or `frontend/dist` uploaded manually)
-- [ ] Root directory `frontend`, build `npm ci && npm run build` (or `npm install && npm run build`),
-      output `dist`
+- [ ] Repository connected (or `frontend/dist` deployed with `npx wrangler deploy`)
+- [ ] Root directory `frontend`, build `npm ci && npm run build`, output `dist`
 - [ ] Build env `VITE_API_BASE_URL=https://<service>.onrender.com` (no trailing slash/path)
 - [ ] Build env `VITE_API_PREFIX=/api/v1`
 - [ ] Build fails fast if `VITE_API_BASE_URL` is missing or non-HTTPS (local smoke test confirmed)
-- [ ] `dist/_redirects` contains `/*  /index.html  200` and deep links load after refresh
-- [ ] `dist/_headers` served: check CSP, HSTS, `X-Frame-Options`, `X-Content-Type-Options`
+- [ ] `frontend/wrangler.jsonc` serves `dist` with `not_found_handling: single-page-application`
+      and deep links load after refresh (no `_redirects` file required)
+- [ ] `dist/_headers` applied: check CSP, HSTS, `X-Frame-Options`, `X-Content-Type-Options`
 - [ ] Browser console has no errors; failed API calls show safe messages (including cold-start
       `502/503/504` friendly retry text and mode-aware timeout)
 
@@ -75,24 +82,30 @@ unchecked because provider accounts/secrets are owner-controlled.
 
 ## F. Production security verification (live)
 
-- [ ] HTTPS works on both Pages and Render; HTTP redirects to HTTPS
-- [ ] CORS allows only the configured Pages origin; unknown origin gets no
+- [ ] HTTPS works on both Workers and Render; HTTP redirects to HTTPS
+- [ ] CORS allows only the configured Workers origin; unknown origin gets no
       `Access-Control-Allow-Origin`; no `Access-Control-Allow-Credentials`
 - [ ] Security headers present on API and static responses
 - [ ] `Cache-Control: no-store` on API responses
 - [ ] Register/login/logout/refresh work from the hosted frontend
 - [ ] Cross-workspace resource access returns `404`
-- [ ] Public enquiry form works without auth and respects rate limit
+- [ ] Public enquiry form works without auth and respects both the IP and email/phone limits
+- [ ] Forged `X-Forwarded-For` values do not reset the public IP bucket
+- [ ] Oversized JSON receives `413 payload_too_large`
+- [ ] `Idempotency-Key` retry returns `Idempotent-Replay: true` and does not duplicate a lead
 - [ ] Error responses expose no stack traces, SQL or internal paths
 - [ ] Logs contain no passwords, tokens, reset links or full database URL
 
 ## G. Functional smoke (live)
 
 - [ ] Create lead, add note, create/complete follow-up
-- [ ] Automations execute and notifications show `recorded_only` / log-only
+- [ ] Notifications show `sent`/`failed` when Brevo is configured, or `logged`/`recorded_only` when
+      it is blank; capped/suppressed runs show `suppressed`
+- [ ] Password-reset request returns `202` for known and unknown emails, and a real email arrives
+      only when Brevo is configured
 - [ ] Dashboard and analytics numbers match created rows
 - [ ] Refresh-token rotation invalidates the old token; logout revokes the session
-- [ ] Public enquiry creates/merges a lead
+- [ ] Public enquiry creates/merges a lead; a duplicate does not overwrite the stored message
 - [ ] AI page honestly reports unavailable when `AI_ENABLED=false`
 
 ## H. Backup and recovery readiness
@@ -120,11 +133,15 @@ unchecked because provider accounts/secrets are owner-controlled.
 | Area | Status |
 |---|---|
 | Backend production config, CORS, security headers, API docs hidden, redacted logs | Tested (pytest) |
+| Trusted-proxy IP handling, atomic public limits, body ceilings | Tested (pytest) |
+| Email suppression, daily caps, Brevo error classification, reset delivery (mocked provider) | Tested (pytest) |
+| Idempotency replay/conflict, retention purge | Tested (pytest) |
 | Authenticated scheduler trigger | Tested (pytest + production PostgreSQL smoke) |
 | PostgreSQL 17 migrations (`upgrade`, `check`, `downgrade base`, re-upgrade) | Tested on local Docker PostgreSQL |
 | Production-mode API smoke on PostgreSQL (42 checks) | Tested |
 | `pg_dump` / `pg_restore` into temporary database | Tested (row counts + Alembic head matched) |
-| Frontend typecheck, unit tests, production build, `_redirects`/`_headers` copied | Tested |
+| Frontend typecheck, unit tests, production build, `wrangler.jsonc`/`_headers` | Tested |
 | Frontend production build rejects missing/non-HTTPS API URL | Tested |
 | Live Cloudflare/Render/Neon deployment | **Not verified — owner accounts required** |
+| Live email delivery through Brevo | **Not verified — no live key used** |
 | Live GitHub Actions cron | **Not verified — remote repository required** |

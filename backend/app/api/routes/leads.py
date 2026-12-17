@@ -6,7 +6,7 @@ from datetime import date
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from app.api.deps import Principal, get_active_principal
@@ -22,6 +22,7 @@ from app.schemas.lead import (
     LeadRead,
     LeadUpdate,
 )
+from app.services import idempotency
 from app.services import leads as lead_service
 
 router = APIRouter(prefix="/leads", tags=["Leads"])
@@ -98,21 +99,61 @@ def list_leads(
 )
 def create_lead(
     payload: LeadCreate,
+    request: Request,
+    response: Response,
     principal: Annotated[Principal, Depends(get_active_principal)],
     db: Annotated[Session, Depends(get_db)],
     allow_duplicate: bool = Query(
         default=False,
         description="Create anyway when the email or phone already exists.",
     ),
+    idempotency_key: Annotated[
+        str | None, Header(alias="Idempotency-Key")
+    ] = None,
 ) -> LeadRead:
-    lead = lead_service.create_lead(
-        db,
-        organization_id=principal.organization_id,
-        actor=principal.user,
-        payload=payload,
-        allow_duplicate=allow_duplicate,
-    )
-    return lead_service.read_lead(db, lead)
+    settings = request.app.state.settings
+    reservation = None
+    if idempotency_key:
+        key = idempotency.normalise_key(idempotency_key)
+        replay, reservation = idempotency.begin(
+            db,
+            organization_id=principal.organization_id,
+            endpoint="POST /leads",
+            key=key,
+            request_hash_value=idempotency.request_hash(
+                {
+                    **payload.model_dump(mode="json"),
+                    "allow_duplicate": allow_duplicate,
+                }
+            ),
+            settings=settings,
+        )
+        if replay is not None:
+            response.status_code = replay.status_code
+            response.headers["Idempotent-Replay"] = "true"
+            return LeadRead.model_validate(replay.body)
+
+    try:
+        lead = lead_service.create_lead(
+            db,
+            organization_id=principal.organization_id,
+            actor=principal.user,
+            payload=payload,
+            allow_duplicate=allow_duplicate,
+        )
+        result = lead_service.read_lead(db, lead)
+        if reservation is not None:
+            idempotency.complete(
+                db,
+                reservation,
+                status_code=201,
+                body=result.model_dump(mode="json"),
+            )
+        return result
+    except Exception:
+        if reservation is not None:
+            idempotency.abort(db, reservation)
+        raise
 
 
 @router.post(

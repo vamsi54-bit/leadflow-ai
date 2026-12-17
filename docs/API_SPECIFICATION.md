@@ -89,9 +89,11 @@ credentials.
 ### 1.6 Idempotency
 
 `POST /leads` and `POST /public/forms/{key}/enquiries` accept an optional
-`Idempotency-Key` header (UUID). Replaying the same key from the same workspace returns the
-original `201` body with `Idempotent-Replay: true` instead of creating a second lead.
-Keys are retained for 24 hours.
+`Idempotency-Key` header (1–128 letters, digits, dots, colons, underscores or hyphens). Replaying
+the same key from the same workspace with the same body returns the original `201` body with
+`Idempotent-Replay: true` instead of creating a second lead or enquiry. Reusing a key with a
+different body returns `409 conflict`; a request that is still in progress also returns `409`.
+Keys are retained for 24 hours by default (`IDEMPOTENCY_TTL_HOURS`).
 
 Automation idempotency is internal and not exposed.
 
@@ -100,7 +102,8 @@ Automation idempotency is internal and not exposed.
 | Endpoint | Limit | Bucket |
 |---|---|---|
 | `POST /public/forms/{key}/enquiries` | 5 / hour | client IP |
-| Same, per identifier | 3 / hour | normalised email+phone |
+| `GET /public/forms/{key}` | 120 / hour | client IP + form key |
+| Same enquiry, per identifier | 3 / hour | normalised email+phone |
 | `POST /auth/login` | 10 / 15 min | IP + email |
 | `POST /auth/register` | 5 / hour | IP |
 | `POST /auth/password/forgot` | 3 / hour | email |
@@ -111,7 +114,10 @@ Automation idempotency is internal and not exposed.
 | All authenticated endpoints | 600 / hour | user |
 
 Exceeding a limit returns `429 rate_limited` with `Retry-After` seconds and
-`X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` headers. The three AI limits are
+`X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` headers. The public-form IP and
+identifier buckets are additive and consumed atomically, so a rejected request spends neither. The
+client address is taken from `X-Forwarded-For` only up to `TRUSTED_PROXY_HOPS` (1 on Render);
+otherwise the header is ignored. The three AI limits are
 additive and enforced atomically: if any bucket is full, the request is rejected and none of the
 buckets is charged. Limits are configurable with `AI_RATE_LIMIT_PER_USER_PER_HOUR` (default 10),
 `AI_RATE_LIMIT_PER_WORKSPACE_PER_DAY` (default 30) and `AI_RATE_LIMIT_GLOBAL_PER_DAY` (default 100).
@@ -250,12 +256,14 @@ exposed: `organization_id`, `deleted_at` (deleted leads simply do not appear).
 
 `status` is one of `queued`, `sent`, `failed`, `suppressed`, `logged`.
 
-In the current build every delivery is **log-only**: `status` is `logged` and `provider` is
-`recorded_only`. The UI must render this as "Recorded only — email provider not configured", never
-as delivered. Setting `EMAIL_PROVIDER` does not change this yet. `suppressed` means the automation
-deliberately did not send (recipient missing, lead archived, rule disabled at fire time) and carries
-the reason in the run's `skip_reason`. `failed` carries the provider error message and `sent_at`
-remains `null`.
+With no provider configured, delivery is **recorded only**: `status` is `logged` and `provider` is
+`recorded_only`. The UI renders this as "Recorded only — email provider not configured", never as
+delivered. With `EMAIL_PROVIDER=brevo` and credentials, a real send records `sent` only after a
+provider 2xx. `suppressed` means the send was deliberately skipped — recipient missing, lead
+archived, rule disabled, recipient on the workspace/global suppression list, or a daily
+recipient/workspace/global cap reached — and the run's `skip_reason` carries the specific reason.
+`failed` carries the provider error message and `sent_at` remains `null`. Ambiguous post-send
+failures are recorded as failed and not retried automatically, to avoid duplicate delivery.
 
 ### 2.7 `AISuggestion`
 
@@ -847,9 +855,14 @@ No contact details, internal ids or counts are exposed. Unknown key → `404 not
   and no second notification is queued.
 - The response never contains a lead id or any stored data, so the public endpoint cannot be used to
   read records.
-- Rate limits from §1.7 apply before validation work is done.
-- Queues `lead_created` automation runs for genuinely new leads. Delivery remains log-only in this
-  build (`provider='recorded_only'`, `status='logged'`, `sent_at=null`); no email is transmitted.
+- Rate limits from §1.7 apply before validation work is done. The IP and identifier buckets are
+  consumed atomically.
+- A duplicate within the 90-day window increments `enquiry_count`, appends a `duplicate_enquiry`
+  activity containing the new message/course interest, and leaves the stored lead fields unchanged:
+  an unauthenticated caller can never overwrite existing lead data.
+- Queues `lead_created` automation runs for genuinely new leads. Delivery follows the configured
+  provider; with no provider it is recorded as `logged` (`provider='recorded_only'`) and no email is
+  transmitted.
 
 ### 3.14 Demo
 

@@ -15,7 +15,11 @@ from app.automation.scheduler import AutomationScheduler
 from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
-from app.core.middleware import RequestContextMiddleware, SecurityHeadersMiddleware
+from app.core.middleware import (
+    BodySizeLimitMiddleware,
+    RequestContextMiddleware,
+    SecurityHeadersMiddleware,
+)
 from app.database.initialization import (
     missing_tables,
     verify_database_connection,
@@ -88,9 +92,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version=resolved.app_version,
         description=(
             "Lead management and automation API for coaching institutes. "
-            "Phase 6 adds follow-up scheduling, the workflow automation engine, "
-            "notification records and an in-process scheduler. Notification "
-            "delivery is recorded only; nothing is transmitted in this build."
+            "Includes follow-up scheduling, the workflow automation engine, "
+            "notification records and an in-process scheduler. Email delivery "
+            "uses the configured provider, or records intent only when none is "
+            "configured."
         ),
         docs_url="/api/docs" if resolved.api_docs_enabled else None,
         redoc_url="/api/redoc" if resolved.api_docs_enabled else None,
@@ -122,6 +127,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "X-Request-ID",
         ],
         expose_headers=[
+            "Idempotent-Replay",
             "Retry-After",
             "X-RateLimit-Limit",
             "X-RateLimit-Remaining",
@@ -129,6 +135,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "X-Request-ID",
         ],
         max_age=600,
+    )
+    # Body ceilings sit inside the context/security middleware so a 413 still
+    # carries X-Request-ID and the hardening headers.
+    app.add_middleware(
+        BodySizeLimitMiddleware,
+        default_limit=resolved.max_request_body_bytes,
+        public_limit=resolved.public_max_request_body_bytes,
+        public_prefix=f"{resolved.api_v1_prefix}/public/",
     )
     app.add_middleware(RequestContextMiddleware)
     app.add_middleware(SecurityHeadersMiddleware, hsts=resolved.is_production)

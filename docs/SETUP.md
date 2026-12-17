@@ -156,7 +156,7 @@ Copy-Item .env.example .env.local
 | `VITE_API_BASE_URL` | `http://localhost:8000` | FastAPI origin, no trailing slash or path. `npm run build` requires it and requires `https://` except for localhost/127.0.0.1/::1 (local smoke builds) |
 | `VITE_API_PREFIX` | `/api/v1` | Version prefix appended by the client |
 
-`frontend/.env.production.example` documents the production build values. On Cloudflare Pages set
+`frontend/.env.production.example` documents the production build values. On Cloudflare Workers set
 `VITE_API_BASE_URL=https://<your-render-service>.onrender.com` in the project build environment.
 
 There is no runtime mock switch. `vite.config.ts` aliases `@api-adapter` to the typed in-memory
@@ -267,9 +267,10 @@ First install downloads everything. Later installs use the local npm cache and a
 The frontend dev server uses 5173, the API will use 8000. Stop the other process or use
 `npm run dev -- --port 5174`.
 
-**Nothing happens for AI or email features**
-Email/SMS is intentionally not transmitted in this build: notifications are recorded as
-`status=logged`, `provider=recorded_only`, even when SMTP values are set. AI is opt-in: set
+**Email and AI features are opt-in**
+With no email provider configured, notifications are recorded as `status=logged`,
+`provider=recorded_only`; nothing is transmitted. Set `EMAIL_PROVIDER=brevo`, `BREVO_API_KEY` and
+`EMAIL_FROM` to send real email (suppression and daily caps still apply). AI is opt-in: set
 `AI_ENABLED=true`, `AI_PROVIDER=gemini`, `GEMINI_API_KEY`, choose `GEMINI_MODEL` and restart the
 backend. `/api/v1/ai/status` must report `enabled: true` before the Generate controls enable. If it
 still reports disabled, read the `reason` it returns — a blank key, an unsupported provider or
@@ -281,7 +282,7 @@ call Gemini and need no key.
 
 ## 10. Deployment preparation (Phase 10)
 
-Phase 10 prepares the ₹0 free-tier production stack: Cloudflare Pages (frontend), Render Free web
+Phase 10 prepares the ₹0 free-tier production stack: Cloudflare Workers (frontend), Render Free web
 service (backend) and Neon Free PostgreSQL (database). Provider accounts, secrets and live deploy
 remain owner action; this repository has not been pushed or deployed.
 

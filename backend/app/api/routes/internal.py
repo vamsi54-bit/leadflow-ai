@@ -34,6 +34,7 @@ class SchedulerTickResponse(BaseModel):
     enqueued_follow_ups: int
     enqueued_inactive_leads: int
     pruned_rate_limit_events: int
+    purged_records: int
     execution: ExecutionSummaryResponse
 
 
@@ -70,6 +71,7 @@ def scheduler_tick(
         enqueued_follow_ups=result.enqueued_follow_ups,
         enqueued_inactive_leads=result.enqueued_inactive_leads,
         pruned_rate_limit_events=result.pruned_rate_limit_events,
+        purged_records=result.purged_records,
         execution=ExecutionSummaryResponse(
             selected=execution.selected,
             succeeded=execution.succeeded,

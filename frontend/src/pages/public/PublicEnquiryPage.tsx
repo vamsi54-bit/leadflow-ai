@@ -266,8 +266,8 @@ export function PublicEnquiryPage() {
                   },
                   {
                     icon: Clock3,
-                    title: 'Nothing is automated',
-                    body: 'A person reviews your enquiry. Automated messages are recorded only in this build; no email is sent.',
+                    title: 'Your enquiry is recorded',
+                    body: 'A person reviews it and follows up. Automated emails are clearly logged, so you can always tell what was sent.',
                   },
                 ].map((step) => (
                   <li key={step.title} className="flex gap-3">

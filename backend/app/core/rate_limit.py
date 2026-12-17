@@ -88,6 +88,33 @@ class RateLimiter:
         when batches overlap.
         """
 
+        ordered = self._validated(rules)
+        with self._session_factory() as session:
+            decision = self._consume_locked(session, ordered)
+            if decision.allowed:
+                session.commit()
+            else:
+                # No rows were inserted for a rejected batch. Roll back so the
+                # advisory lock is released immediately.
+                session.rollback()
+            return decision
+
+    def consume_many_in_session(
+        self, session: Session, rules: Sequence[RateLimitRule]
+    ) -> RateLimitDecision:
+        """Consume rules inside the caller's transaction.
+
+        The caller owns commit/rollback. This is used by the automation engine
+        so an email send, its notification row and its quota events can share
+        one transaction, and by HTTP handlers that already hold a session.
+        """
+
+        ordered = self._validated(rules)
+        return self._consume_locked(session, ordered)
+
+    def _validated(
+        self, rules: Sequence[RateLimitRule]
+    ) -> list[RateLimitRule]:
         ordered = sorted(rules, key=lambda rule: rule.bucket)
         if not ordered:
             raise ValueError("at least one rule is required")
@@ -96,50 +123,50 @@ class RateLimiter:
                 raise ValueError("limit must be at least 1")
             if rule.window <= timedelta(0):
                 raise ValueError("window must be positive")
+        return ordered
 
+    def _consume_locked(
+        self, session: Session, ordered: Sequence[RateLimitRule]
+    ) -> RateLimitDecision:
         now = self._clock()
+        self._acquire_write_lock(session, ordered)
 
-        with self._session_factory() as session:
-            self._acquire_write_lock(session, ordered)
-
-            decisions: list[RateLimitDecision] = []
-            for rule in ordered:
-                used = session.scalar(
-                    select(func.count())
-                    .select_from(RateLimitEvent)
-                    .where(
-                        RateLimitEvent.bucket == rule.bucket,
-                        RateLimitEvent.created_at > now - rule.window,
-                    )
+        decisions: list[RateLimitDecision] = []
+        for rule in ordered:
+            used = session.scalar(
+                select(func.count())
+                .select_from(RateLimitEvent)
+                .where(
+                    RateLimitEvent.bucket == rule.bucket,
+                    RateLimitEvent.created_at > now - rule.window,
                 )
-                used = int(used or 0)
-                if used >= rule.limit:
-                    # Nothing has been inserted yet; closing the session rolls
-                    # the transaction (and releases the lock) without consuming
-                    # the other buckets.
-                    return RateLimitDecision(
-                        allowed=False,
-                        limit=rule.limit,
-                        remaining=0,
-                        reset_at=now + rule.window,
-                        retry_after=int(rule.window.total_seconds()),
-                    )
-                decisions.append(
-                    RateLimitDecision(
-                        allowed=True,
-                        limit=rule.limit,
-                        remaining=max(0, rule.limit - used - 1),
-                        reset_at=now + rule.window,
-                        retry_after=0,
-                    )
-                )
-
-            session.add_all(
-                RateLimitEvent(bucket=rule.bucket, created_at=now)
-                for rule in ordered
             )
-            session.commit()
+            used = int(used or 0)
+            if used >= rule.limit:
+                # Nothing has been inserted yet. The caller rolls back, which
+                # also releases the lock, without consuming the other buckets.
+                return RateLimitDecision(
+                    allowed=False,
+                    limit=rule.limit,
+                    remaining=0,
+                    reset_at=now + rule.window,
+                    retry_after=int(rule.window.total_seconds()),
+                )
+            decisions.append(
+                RateLimitDecision(
+                    allowed=True,
+                    limit=rule.limit,
+                    remaining=max(0, rule.limit - used - 1),
+                    reset_at=now + rule.window,
+                    retry_after=0,
+                )
+            )
 
+        session.add_all(
+            RateLimitEvent(bucket=rule.bucket, created_at=now)
+            for rule in ordered
+        )
+        session.flush()
         return min(decisions, key=lambda decision: decision.remaining)
 
     @staticmethod

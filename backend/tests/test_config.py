@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -31,8 +33,9 @@ def test_relative_sqlite_path_resolves_next_to_backend() -> None:
     assert settings.resolved_database_url == f"sqlite:///{expected}"
 
 
-def test_absolute_sqlite_path_is_untouched() -> None:
-    url = "sqlite:///C:/temp/leadflow.db"
+def test_absolute_sqlite_path_is_untouched(tmp_path: Path) -> None:
+    db_path = tmp_path / "leadflow.db"
+    url = f"sqlite:///{db_path.as_posix()}"
     settings = Settings(_env_file=None, database_url=url)
 
     assert settings.resolved_database_url == url
